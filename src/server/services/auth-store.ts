@@ -896,7 +896,22 @@ export function revokeUserApiTokens(sqlite: SqlLike, userSourceId: string): void
 // Public share tokens (invoice / estimate / checkout-link portal URLs)
 // ---------------------------------------------------------------------------
 
-export type PublicEntityType = "invoice" | "estimate" | "checkout_link" | "agreement_signer";
+export type PublicEntityType =
+  | "invoice"
+  /**
+   * A second link to an invoice, for a client-portal team member limited to invoices and estimates
+   * (#555): it opens the same page, without the payment records. The server knows the scope from
+   * the token itself, since the portal cookie doesn't reach the share page's routes.
+   */
+  | "invoice_limited"
+  | "estimate"
+  | "checkout_link"
+  | "agreement_signer";
+
+/** The token types an entity type's lookups and revocations also cover. */
+function tokenTypesOf(entityType: PublicEntityType): PublicEntityType[] {
+  return entityType === "invoice" ? ["invoice", "invoice_limited"] : [entityType];
+}
 
 export function getOrCreatePublicToken(
   sqlite: SqlLike,
@@ -923,10 +938,24 @@ export function resolvePublicToken(
   token: string,
 ): string | null {
   if (!token || token.length < 16 || token.length > 200) return null;
+  // An invoice's limited link opens the invoice too: isLimitedInvoiceToken says what it leaves out.
+  const types = tokenTypesOf(entityType);
   const row = sqlite
-    .prepare("SELECT entity_source_id FROM public_tokens WHERE token = ? AND entity_type = ?")
-    .get(token, entityType) as { entity_source_id?: string } | undefined;
+    .prepare(
+      `SELECT entity_source_id FROM public_tokens WHERE token = ? AND entity_type IN (${types.map(() => "?").join(", ")})`,
+    )
+    .get(token, ...types) as { entity_source_id?: string } | undefined;
   return row?.entity_source_id ?? null;
+}
+
+/** Whether this is an invoice's limited link (see PublicEntityType): its page has no payment records. */
+export function isLimitedInvoiceToken(sqlite: SqlLike, token: string): boolean {
+  if (!token || token.length < 16 || token.length > 200) return false;
+  return Boolean(
+    sqlite
+      .prepare("SELECT 1 AS hit FROM public_tokens WHERE token = ? AND entity_type = ?")
+      .get(token, "invoice_limited"),
+  );
 }
 
 export function revokePublicToken(
@@ -934,9 +963,11 @@ export function revokePublicToken(
   entityType: PublicEntityType,
   entitySourceId: string,
 ): void {
-  sqlite
-    .prepare("DELETE FROM public_tokens WHERE entity_type = ? AND entity_source_id = ?")
-    .run(entityType, entitySourceId);
+  // Revoking an invoice's link revokes its limited link with it.
+  for (const type of tokenTypesOf(entityType))
+    sqlite
+      .prepare("DELETE FROM public_tokens WHERE entity_type = ? AND entity_source_id = ?")
+      .run(type, entitySourceId);
 }
 
 // ---------------------------------------------------------------------------

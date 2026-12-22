@@ -575,7 +575,13 @@ export const portalDocuments = defineOp({
         formatCurrencyMinor(Math.max(0, invoiceOutstandingMinor(inv)), inv.currencyCode),
       );
       addTo(outstanding, currencyCode, outstandingMinor);
-      const token = getOrCreatePublicToken(sqlite, "invoice", inv.sourceId);
+      // A member limited to invoices and estimates gets the invoice's limited link, whose page
+      // leaves out the payment records.
+      const token = getOrCreatePublicToken(
+        sqlite,
+        full ? "invoice" : "invoice_limited",
+        inv.sourceId,
+      );
       // A currency the Stripe account can't charge isn't payable here (#461); its page says why.
       const currencyUnsupported =
         onlinePayment && isInvoicePayable(inv) && !stripeCanCharge(db, stripeConfig, currencyCode);

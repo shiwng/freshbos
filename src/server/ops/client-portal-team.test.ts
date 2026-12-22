@@ -7,7 +7,7 @@ import * as schema from "../../db/schema";
 import { checkApiEndpointPermission } from "../../shared/api-permissions";
 import { resolveMemberPermissions } from "../services/auth-service";
 import type { RoleName } from "../services/auth-service";
-import { resetDurableRateLimit } from "../services/auth-store";
+import { resetDurableRateLimit, revokePublicToken } from "../services/auth-store";
 import { readStoredZip } from "../services/zip";
 import { setup } from "./client-portal-test-setup";
 import { cleanInviteMessage, inviteMessageHasLink, MAX_INVITE_MESSAGE } from "./client-portal-team";
@@ -423,28 +423,43 @@ describe("client portal team: invoices and estimates only (#555)", () => {
       expect(inviteMessageHasLink(prose), prose).toBe(false);
   });
 
-  it("omits payment rows when a limited member opens an invoice share link with their portal session", async () => {
+  it("gives a limited member invoice links without payment rows, whatever cookie comes with them", async () => {
     const s = await setup();
     const { kim, holder } = await inviteLimited(s);
-    const docs = (await kim.call("GET", "/api/portal/documents")).json.data;
-    const paidInv = docs.invoices.find((i: any) => i.invoiceNumber === "A-002");
-    expect(paidInv).toBeTruthy();
+    const limitedInv = (await kim.call("GET", "/api/portal/documents")).json.data.invoices.find(
+      (i: any) => i.invoiceNumber === "A-002",
+    );
+    const fullInv = (await holder.call("GET", "/api/portal/documents")).json.data.invoices.find(
+      (i: any) => i.invoiceNumber === "A-002",
+    );
+    expect(limitedInv).toBeTruthy();
+    // The member's link is not the client's own share link.
+    expect(limitedInv.token).not.toBe(fullInv.token);
+    expect(limitedInv.url).toBe(`/view/invoice/${limitedInv.token}`);
 
-    // Limited portal member opening the share page sees the invoice, not payment records.
-    const limitedView = await kim.call("GET", `/api/public/invoices/${paidInv.token}`);
-    expect(limitedView.status).toBe(200);
-    expect(limitedView.json.data.invoice.invoiceNumber).toBe("A-002");
-    expect(limitedView.json.data.payments).toBeUndefined();
-
-    // Full-access holder and unauthenticated share-link viewer still receive payment rows.
-    const holderView = await holder.call("GET", `/api/public/invoices/${paidInv.token}`);
-    expect(holderView.status).toBe(200);
-    expect(holderView.json.data.payments.length).toBeGreaterThan(0);
-
+    // The share page doesn't get the portal cookie: the member's link has no payments without it.
     const anon = s.browser();
-    const anonView = await anon.call("GET", `/api/public/invoices/${paidInv.token}`);
-    expect(anonView.status).toBe(200);
-    expect(anonView.json.data.payments.length).toBeGreaterThan(0);
+    for (const who of [kim, anon]) {
+      const view = await who.call("GET", `/api/public/invoices/${limitedInv.token}`);
+      expect(view.status).toBe(200);
+      expect(view.json.data.invoice.invoiceNumber).toBe("A-002");
+      expect(view.json.data.payments).toBeUndefined();
+    }
+
+    // The client's own share link still shows them, signed in or not.
+    for (const who of [holder, anon]) {
+      const view = await who.call("GET", `/api/public/invoices/${fullInv.token}`);
+      expect(view.status).toBe(200);
+      expect(view.json.data.payments.length).toBeGreaterThan(0);
+    }
+
+    // Revoking the invoice's link revokes the member's with it.
+    const invId = s.t.sqlite
+      .prepare("SELECT source_id FROM invoices WHERE invoice_number = 'A-002'")
+      .get() as { source_id: string };
+    revokePublicToken(s.t.sqlite, "invoice", invId.source_id);
+    expect((await anon.call("GET", `/api/public/invoices/${limitedInv.token}`)).status).toBe(404);
+    expect((await anon.call("GET", `/api/public/invoices/${fullInv.token}`)).status).toBe(404);
   });
 
   it("defaults to full access, and refuses an unknown level or a long message", async () => {

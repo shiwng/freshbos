@@ -68,7 +68,11 @@ import {
 import { listDocumentAttachments } from "../repositories/files";
 import { invoiceLateFeeMinor, invoiceSchedule } from "../repositories/payment-schedule";
 import type { AttachmentDocumentKind } from "../repositories/files";
-import { getOrCreatePublicToken, resolvePublicToken } from "../services/auth-store";
+import {
+  getOrCreatePublicToken,
+  isLimitedInvoiceToken,
+  resolvePublicToken,
+} from "../services/auth-store";
 import type { PublicEntityType } from "../services/auth-store";
 import {
   generateEstimatePdfBuffer,
@@ -326,12 +330,10 @@ export const getInvoice = defineOp({
       .where(eq(invoiceLines.invoiceSourceId, inv.sourceId))
       .orderBy(asc(invoiceLines.position), asc(invoiceLines.id))
       .all();
-    // A portal member limited to invoices and estimates does not receive payment records here either.
-    let hidePayments = false;
-    if (ctx.request.cookie) {
-      const { portalAuth } = await import("./client-portal");
-      if (portalAuth(ctx)?.access === "documents") hidePayments = true;
-    }
+    // A portal member limited to invoices and estimates opens invoices by their limited link (the
+    // portal's list gives them no other): it has no payment records. Decided by the token, not a
+    // cookie, which this route never receives from the portal.
+    const hidePayments = isLimitedInvoiceToken(ctx.sqlite, token);
     const invPayments = hidePayments
       ? []
       : db
