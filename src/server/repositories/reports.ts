@@ -1809,6 +1809,11 @@ export type ReportOptions = {
   ownExpenses?: { ownerIds: ReadonlySet<string> } | null;
   /** Members who may see the team's billable and cost rates (owners and admins, #935). */
   seesRates?: boolean;
+  /**
+   * Whether the member may open time entries (Time Tracking or Projects). The Retainer Summary
+   * lists a period's entries (who, notes) only then; its usage overview stays. Unset: yes.
+   */
+  seesTime?: boolean;
   /** The member running the report (the Audit Log's Your Changes, #976). */
   currentUserSourceId?: string;
   /**
@@ -8259,7 +8264,8 @@ function buildReport(
       const periodEntries = retainerPeriodEntries(db, retainerId, view.periodStart, view.periodEnd);
       // Client Access: only time of a client the member sees (an entry moved to another client
       // keeps its retainer link), as with every other report.
-      const listed = periodEntries.filter(ownEntry).filter(entryVisible);
+      const listed =
+        options.seesTime === false ? [] : periodEntries.filter(ownEntry).filter(entryVisible);
       const hiddenCount = periodEntries.length - listed.length;
 
       const memberName = teamMemberNamer(db);

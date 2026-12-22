@@ -9,6 +9,7 @@ import { z } from "zod";
 import { bankTransactions } from "../../db/schema";
 import { bankTransactionListRow } from "../services/reconciliation-service";
 import { likePattern } from "./domain-pickers";
+import { visibleTransactionMatch, withoutHiddenSuggestion } from "./domain-reconciliation";
 import { defineOp } from "./types";
 
 export const BankTransactionsPageInput = z.object({
@@ -62,7 +63,12 @@ export const bankTransactionsPage = defineOp({
       .limit(input.limit ?? 25)
       .offset(input.offset ?? 0)
       .all()
-      .map((r) => bankTransactionListRow(db, r));
+      .map((r) =>
+        withoutHiddenSuggestion(
+          ctx,
+          bankTransactionListRow(db, r, (m) => visibleTransactionMatch(ctx, m)),
+        ),
+      );
     return { data: { rows, total } };
   },
 });

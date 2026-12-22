@@ -77,7 +77,10 @@ import {
 import {
   assertAccountCurrencyChangeable,
   assertAccountTypeChangeable,
+  bankTransactionListRow,
 } from "../services/reconciliation-service";
+import type { TransactionMatch } from "../services/reconciliation-service";
+import { visibleTransactionMatch, withoutHiddenSuggestion } from "./domain-reconciliation";
 import { revokePublicToken } from "../services/auth-store";
 import {
   BLOCKED_GENERIC_RESOURCES,
@@ -304,6 +307,10 @@ export const ListResourcesInput = z.object({
  * (#681), sent emails without links to documents they can't see.
  */
 function shownRows<T>(ctx: OpContext, resource: string, data: T): T {
+  if (resource === "bankTransactions") {
+    if (Array.isArray(data)) return data.map((r) => withoutHiddenSuggestion(ctx, r)) as T;
+    return withoutHiddenSuggestion(ctx, data);
+  }
   if (resource !== "sentEmails") return scopeClientBalances(ctx, resource, data);
   if (Array.isArray(data)) return data.map((r) => visibleSentEmail(ctx, r)) as T;
   return visibleSentEmail(ctx, data);
@@ -315,7 +322,14 @@ export const list = defineOp({
   run: (ctx, { resource, q, ...opts }) => {
     const name = readableResource(ctx, resource);
     assertNotBusinessWide(ctx, name);
-    const { limit, offset, ...filters } = opts;
+    const { limit, offset, ...listFilters } = opts;
+    const filters =
+      name === "bankTransactions"
+        ? {
+            ...listFilters,
+            visibleMatch: (m: TransactionMatch | null) => visibleTransactionMatch(ctx, m),
+          }
+        : listFilters;
     // A page of the big lists is read in SQL (fast in large books). For a member who doesn't see
     // every record, it's filled with only the rows they may see (filterVisible), narrowed in SQL.
     if (limit !== undefined) {
@@ -431,6 +445,23 @@ function resolvedLookupFor(
   return clientId ? { clientSourceId: clientId } : fallback;
 }
 
+/** A bank transaction's match label, as Client Access lets the member see it. */
+function visibleBankMatch<T>(ctx: OpContext, resource: string, data: T): T {
+  if (resource !== "bankTransactions" || !ctx.session) return data;
+  const row = data as Record<string, unknown>;
+  if (!row.matchLabel) return data;
+  const tx = ctx.db
+    .select()
+    .from(bankTransactions)
+    .where(eq(bankTransactions.sourceId, String(row.sourceId)))
+    .get();
+  if (!tx) return data;
+  return {
+    ...row,
+    ...bankTransactionListRow(ctx.db, tx, (m) => visibleTransactionMatch(ctx, m)),
+  } as T;
+}
+
 export const get = defineOp({
   access: "session",
   input: ResourceRefInput,
@@ -442,7 +473,7 @@ export const get = defineOp({
     if (!data) throw new OpError(404, "Not found");
     assertVisible(ctx, name, data);
     // Members without Invoices don't see a client's balances (#681).
-    const shown = shownRows(ctx, name, data);
+    const shown = shownRows(ctx, name, visibleBankMatch(ctx, name, data));
     const raw =
       (shown as Record<string, unknown>).rawJson ??
       getRawSourceRecord(db, name, sourceId)?.rawJson ??
@@ -878,6 +909,21 @@ function normalizeUnbilledOption(raw: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * A template's unbilled line pulls in every team member's unbilled time and expenses for the
+ * client and marks them billed, like Generate Invoice across entries: setting one up (or running
+ * a template that has one) needs access to everyone's time, or everyone's expenses, as that does.
+ */
+function assertTemplateUnbilledAllowed(ctx: OpContext, unbilled: unknown): void {
+  const u = normalizeUnbilledOption(unbilled);
+  if (!u || !ctx.session) return;
+  const scope = scopeOf(ctx);
+  if (u.time && scope.timeEntries !== "all")
+    throw new OpError(403, "Invoicing unbilled time needs access to everyone's time");
+  if (u.expenses && scope.expenses !== "all")
+    throw new OpError(403, "Invoicing unbilled expenses needs access to everyone's expenses");
+}
+
+/**
  * Lifting a `portalRestricted` marker on a client or contact is an explicit owner-only action.
  * Non-owner admins and other roles cannot clear it by passing `portalRestricted: false`.
  */
@@ -1024,7 +1070,10 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   }
   if (resource === "estimates") assertProposalImagesReadable(ctx, body);
   if (resource === "invoices" || resource === "estimates") assertClientBillable(ctx.db, body);
-  if (isRecurringResource(resource)) assertRecurringAutoBillAllowed(ctx, resource, body);
+  if (isRecurringResource(resource)) {
+    assertRecurringAutoBillAllowed(ctx, resource, body);
+    assertTemplateUnbilledAllowed(ctx, unwrapBody(body, resource).unbilled);
+  }
   if (resource === "clients") assertClientEmail(body);
   if (resource === "billVendors") assertVendorEmail(body);
   if (resource === "projects") {
@@ -1185,8 +1234,17 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     return { ok: true as const, data: getResource(db, resource, sourceId, exactLookup) };
   }
   const existingRecord = existing as Record<string, unknown>;
-  if (isRecurringResource(resource))
+  if (isRecurringResource(resource)) {
     assertRecurringAutoBillAllowed(ctx, resource, body, existingRecord);
+    const nextUnbilled = unwrapBody(body, resource).unbilled;
+    const savedRaw = isRecord(existingRecord.rawJson) ? existingRecord.rawJson : {};
+    if (
+      nextUnbilled !== undefined &&
+      JSON.stringify(normalizeUnbilledOption(nextUnbilled)) !==
+        JSON.stringify(normalizeUnbilledOption(savedRaw.unbilled))
+    )
+      assertTemplateUnbilledAllowed(ctx, nextUnbilled);
+  }
   if (resource === "clients" || resource === "clientContacts")
     assertPortalRestrictionLiftAllowed(ctx, resource, body);
   if (resource === "clients") assertClientEmail(body);
@@ -1898,6 +1956,8 @@ export const action = defineOp({
     if (input.action === "convert_to_project")
       return convertEstimateToProject(ctx, input.sourceId, body);
     if (input.action === "generate_now") {
+      const templateRaw = (existing as Record<string, unknown> | undefined)?.rawJson;
+      assertTemplateUnbilledAllowed(ctx, isRecord(templateRaw) ? templateRaw.unbilled : null);
       if (
         Boolean((existing as Record<string, unknown> | undefined)?.autoBill) &&
         !isOwnerOrAdmin(ctx)

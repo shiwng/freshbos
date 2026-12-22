@@ -201,6 +201,7 @@ import {
 import { emptyUnbilledTime, monthlyProfitLoss, summarizeUnbilledTime } from "./reports";
 import { expenseCost, loadRecoverableExpenseTaxMinor } from "./income";
 import { bankTransactionListRow } from "../services/reconciliation-service";
+import type { TransactionMatch } from "../services/reconciliation-service";
 import {
   canonicalUncategorized,
   isUncategorizedName,
@@ -328,6 +329,8 @@ export type ListResourcesOptions = {
   limit?: number | null;
   /** Rows to skip before the page starts. */
   offset?: number | null;
+  /** Bank transactions: the match as the reader may see it (Client Access hides other clients'). */
+  visibleMatch?: (match: TransactionMatch | null) => TransactionMatch | null;
 };
 
 type Body = Record<string, unknown>;
@@ -3398,7 +3401,7 @@ function listResourcesUnpaged(
         .orderBy(desc(bankTransactions.date), desc(bankTransactions.id))
         .all();
       return applyCommonFilters(
-        rows.map((r) => bankTransactionListRow(db, r)),
+        rows.map((r) => bankTransactionListRow(db, r, opts?.visibleMatch)),
         query,
         { ...opts, visibilityState: "all" },
       );

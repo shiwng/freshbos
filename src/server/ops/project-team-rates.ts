@@ -14,6 +14,7 @@ import {
   setProjectMemberRates,
 } from "../repositories/project-member-rates";
 import { loadReportBusinessInfo } from "../repositories/business-info";
+import { assertVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -39,12 +40,10 @@ function requireRateEditor(ctx: OpContext): void {
 }
 
 function requireProject(ctx: OpContext, sourceId: string): void {
-  const p = ctx.db
-    .select({ id: projects.sourceId })
-    .from(projects)
-    .where(eq(projects.sourceId, sourceId))
-    .get();
+  const p = ctx.db.select().from(projects).where(eq(projects.sourceId, sourceId)).get();
   if (!p) throw new OpError(404, "Project not found");
+  // Client Access: a hidden client's project answers 404, as GET /api/resources/projects does.
+  assertVisible(ctx, "projects", p);
 }
 
 /** GET /api/projects/:sourceId/team-rates */

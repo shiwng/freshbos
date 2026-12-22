@@ -31,6 +31,7 @@ import { actorOf, asClientError, PathId } from "./domain-shared";
 import { assertClientRefsVisible, assertVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
+import type { TransactionMatch } from "../services/reconciliation-service";
 
 const Balance = z.union([z.number(), z.string().max(32)]);
 const IsoDate = z.string().max(32);
@@ -45,7 +46,8 @@ export const ReconciliationIdInput = z.object({ sourceId: PathId });
 export const get = defineOp({
   access: "session",
   input: ReconciliationIdInput,
-  run: (ctx, { sourceId }) => asClientError(() => getReconciliation(ctx.db, sourceId)),
+  run: (ctx, { sourceId }) =>
+    asClientError(() => withVisibleMatches(ctx, getReconciliation(ctx.db, sourceId))),
 });
 
 export const StartReconciliationInput = z.object({
@@ -66,7 +68,7 @@ export const start = defineOp({
       bankConnectionSourceId: input.bankConnectionSourceId,
     });
     ctx.setStatus(201);
-    return result;
+    return withVisibleMatches(ctx, result);
   },
 });
 
@@ -81,7 +83,7 @@ export const update = defineOp({
   access: "session",
   input: z.object({ sourceId: PathId, body: UpdateReconciliationBody }),
   run: (ctx, { sourceId, body }) =>
-    asClientError(() => updateReconciliation(ctx.db, sourceId, body)),
+    asClientError(() => withVisibleMatches(ctx, updateReconciliation(ctx.db, sourceId, body))),
 });
 
 export const ClearBody = z.object({
@@ -93,7 +95,12 @@ export const clear = defineOp({
   access: "session",
   input: z.object({ sourceId: PathId, body: ClearBody }),
   run: (ctx, { sourceId, body }) =>
-    asClientError(() => setCleared(ctx.db, sourceId, body.transactionSourceIds, body.cleared)),
+    asClientError(() =>
+      withVisibleMatches(
+        ctx,
+        setCleared(ctx.db, sourceId, body.transactionSourceIds, body.cleared),
+      ),
+    ),
 });
 
 export const finish = defineOp({
@@ -107,7 +114,7 @@ export const finish = defineOp({
       sourceId,
       clearedCount: result.summary.clearedCount,
     });
-    return result;
+    return withVisibleMatches(ctx, result);
   },
 });
 
@@ -117,7 +124,7 @@ export const undo = defineOp({
   run: async (ctx, { sourceId }) => {
     const result = await asClientError(() => undoReconciliation(ctx.db, sourceId));
     ctx.services.recordEvent("banking.reconciliation.undo", "reconciliation", { sourceId });
-    return result;
+    return withVisibleMatches(ctx, result);
   },
 });
 
@@ -185,6 +192,71 @@ function isMatchRecordVisible(ctx: OpContext, type: string, sourceId: string): b
   } catch {
     return false;
   }
+}
+
+/** What a match to a record the member may not see reads as: its kind, no client or number. */
+const HIDDEN_MATCH_LABELS: Record<string, string> = {
+  expense: "Expense",
+  payment: "Payment",
+  other_income: "Other income",
+  credit_refund: "Credit refund",
+  bill_payment: "Bill payment",
+  tax_payment: "Tax payment",
+};
+
+/**
+ * A transaction's match as the member may see it: a match to a record outside their Client Access
+ * (or own-records scope) keeps its kind but loses the label (client, invoice number) and the id.
+ */
+export function visibleTransactionMatch(
+  ctx: OpContext,
+  match: TransactionMatch | null | undefined,
+): TransactionMatch | null {
+  if (!match || !ctx.session) return match ?? null;
+  const hide = (type: string, sourceId: string | null) =>
+    Boolean(sourceId) && type in HIDDEN_MATCH_LABELS && !isMatchRecordVisible(ctx, type, sourceId!);
+  if (match.records) {
+    const records = match.records.map((r) =>
+      hide(r.type, r.sourceId) ? { ...r, sourceId: "", label: HIDDEN_MATCH_LABELS[r.type]! } : r,
+    );
+    return { ...match, records };
+  }
+  return hide(match.type, match.sourceId)
+    ? { ...match, sourceId: null, label: HIDDEN_MATCH_LABELS[match.type]! }
+    : match;
+}
+
+/**
+ * A bank line held as a possible duplicate names the expense it looks like (vendor, date, amount).
+ * When that expense is one the member may not see, the suggestion is left out of the row.
+ */
+export function withoutHiddenSuggestion<T>(ctx: OpContext, row: T): T {
+  if (!ctx.session || !row || typeof row !== "object") return row;
+  const raw = (row as { rawJson?: unknown }).rawJson;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return row;
+  const id = (raw as Record<string, unknown>).suggestedExpenseSourceId;
+  if (typeof id !== "string" || !id || isMatchRecordVisible(ctx, "expense", id)) return row;
+  const {
+    suggestedExpense: _hiddenExpense,
+    suggestedExpenseSourceId: _hiddenId,
+    ...rest
+  } = raw as Record<string, unknown>;
+  return { ...row, rawJson: rest };
+}
+
+/** Applies visibleTransactionMatch to every described transaction in a banking answer. */
+export function withVisibleMatches<T>(ctx: OpContext, result: T): T {
+  if (!ctx.session || !result || typeof result !== "object") return result;
+  const fix = (tx: unknown) =>
+    tx && typeof tx === "object" && "match" in tx
+      ? { ...tx, match: visibleTransactionMatch(ctx, (tx as { match: TransactionMatch }).match) }
+      : tx;
+  const out = { ...(result as Record<string, unknown>) };
+  if (Array.isArray(out.transactions)) out.transactions = out.transactions.map(fix);
+  if (out.transaction) out.transaction = fix(out.transaction);
+  if (out.data && typeof out.data === "object" && !Array.isArray(out.data))
+    out.data = withVisibleMatches(ctx, out.data);
+  return out as T;
 }
 
 export const matchCandidates = defineOp({

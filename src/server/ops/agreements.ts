@@ -49,7 +49,7 @@ import { publicRateLimit } from "./public-shared";
 import type { BinaryResult } from "./public";
 import { assertClientRefsVisible, canSeeClient } from "./record-scope";
 import { emailLinkBase } from "./session";
-import { requirePermission, sessionOf, stringOrNull } from "./domain-shared";
+import { mayRead, requirePermission, sessionOf, stringOrNull } from "./domain-shared";
 import { assertEmailHourlyLimit } from "./domain-activity";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
@@ -167,7 +167,11 @@ async function detail(ctx: OpContext, row: AgreementRow) {
     userAgent: s.userAgent,
     completionEmail: completionEmails.get(s.sourceId) ?? null,
   }));
-  const preview = row.status === "draft" ? renderAgreement(ctx.db, row) : null;
+  // The preview fills in the linked records' details: not for a member who can't open them.
+  const preview =
+    row.status === "draft" && !linkedRecordsReadable(ctx, row as unknown as Record<string, unknown>)
+      ? renderAgreement(ctx.db, row)
+      : null;
   const client = row.clientSourceId
     ? ctx.db.select().from(clients).where(eq(clients.sourceId, row.clientSourceId)).get()
     : undefined;
@@ -301,8 +305,30 @@ export const get = defineOp({
   }),
 });
 
+/**
+ * The routes whose module opens each record an agreement can link. Its merge fields fill in the
+ * client's email and address, the project's name and the template's amount, so a member links
+ * (and previews) only records their modules let them open.
+ */
+const AGREEMENT_LINK_ROUTES = [
+  ["clientSourceId", "/api/resources/clients", "Client not found"],
+  ["projectSourceId", "/api/resources/projects", "Project not found"],
+  ["recurringProfileSourceId", "/api/resources/recurringProfiles", "Recurring template not found"],
+  ["invoiceSourceId", "/api/resources/invoices", "Invoice not found"],
+] as const;
+
+function linkedRecordsReadable(ctx: OpContext, data: Record<string, unknown>): string | null {
+  for (const [key, route, error] of AGREEMENT_LINK_ROUTES) {
+    const id = stringOrNull(data[key])?.trim();
+    if (id && !mayRead(ctx, route)) return error;
+  }
+  return null;
+}
+
 /** Checks every client and linked-record reference in an agreement create or update body. */
 function assertAgreementRefsVisible(ctx: OpContext, data: AgreementInput): void {
+  const unreadable = linkedRecordsReadable(ctx, data as Record<string, unknown>);
+  if (unreadable) throw new OpError(404, unreadable);
   const clientId = stringOrNull(data.clientSourceId)?.trim() || null;
   if (clientId && !canSeeClient(ctx, clientId)) throw new OpError(404, "Client not found");
   assertClientRefsVisible(ctx, data as Record<string, unknown>);
@@ -550,7 +576,9 @@ export const signers = defineOp({
   input: SuggestInput,
   run: (ctx, { clientSourceId }) => {
     const trimmed = clientSourceId.trim();
-    if (!canSeeClient(ctx, trimmed)) throw new OpError(404, "Client not found");
+    // The client's contacts (names and emails): only for members who may open the client.
+    if (!canSeeClient(ctx, trimmed) || !mayRead(ctx, "/api/resources/clients"))
+      throw new OpError(404, "Client not found");
     return { ok: true as const, data: suggestedSigners(ctx.db, trimmed) };
   },
 });

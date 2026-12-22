@@ -27,7 +27,7 @@ import { seesAllProjects } from "../../shared/roles";
 import { getBusinessProfile, readSettings } from "../settings-store";
 import { currencyMinor, formatCurrencyMinor } from "../../shared/money";
 import { quoteWording, usesQuotes } from "../../shared/document-i18n";
-import { asClientError, isRecord, stringOrNull } from "./domain-shared";
+import { asClientError, isRecord, mayRead, stringOrNull } from "./domain-shared";
 import {
   assertVisible,
   clientFilterOf,
@@ -488,7 +488,8 @@ export function clientInvoiceBody(
   body: Record<string, unknown>,
 ): { body: Record<string, unknown>; expensesAdded: number; expensesOtherCurrency: number } {
   const out: Record<string, unknown> = { ...body };
-  const mode = clientExpenseMode(out);
+  // The client's expenses (vendor, date, notes) only for members whose modules open expenses.
+  const mode = mayRead(ctx, "/api/expenses") ? clientExpenseMode(out) : "none";
   delete out.includeExpenses;
   const clientSourceId = stringOrNull(out.clientSourceId);
   if (mode === "none" || !clientSourceId)

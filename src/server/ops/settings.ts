@@ -57,6 +57,7 @@ import { TIME_ENTRY_FORMATS } from "../../shared/time-entry-times";
 import { nonPrimaryBusinessId } from "../business-context";
 import { requirePermission } from "./domain-shared";
 import { requireAllExpenses } from "./record-scope";
+import { assertFileAllowed } from "./domain-files";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 import { FreshAuthInput, requireFreshOwnerAuth } from "./fresh-auth";
@@ -602,6 +603,13 @@ export const updateSection = defineOp({
           transportChangedByUserId: auth.userSourceId,
         };
       }
+    }
+    // The logo is served to anyone (/api/public/logo): only a file the member may open can be it.
+    if (section === "business" && !Array.isArray(body)) {
+      const logoId = typeof body.logoFileSourceId === "string" ? body.logoFileSourceId.trim() : "";
+      const current = (readSettings(ctx.db) as Record<string, any>).business?.logoFileSourceId;
+      if (logoId && logoId !== (typeof current === "string" ? current.trim() : ""))
+        assertFileAllowed(ctx, logoId, "read");
     }
     // The AI provider is sent uncategorized expenses and unmatched bank charges, so changing it
     // takes full Expenses and Banking access.

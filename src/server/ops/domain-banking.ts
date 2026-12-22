@@ -43,6 +43,7 @@ import {
   sessionOf,
   stringOrNull,
 } from "./domain-shared";
+import { requireAllExpenses } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -427,6 +428,8 @@ export const categorizerStats = defineOp({
   access: "session",
   run: (ctx) => {
     bankingEnv(ctx);
+    // It reads (and a run changes) every expense, hidden clients' and teammates' included.
+    requireAllExpenses(ctx);
     const stats = getExpenseCategorizerStats(ctx.db);
     return { ok: true as const, data: stats, ...stats };
   },
@@ -442,6 +445,8 @@ export const categorizerRun = defineOp({
   input: CategorizerRunInput,
   run: (ctx, body) => {
     bankingEnv(ctx);
+    // It reads (and a run changes) every expense, hidden clients' and teammates' included.
+    requireAllExpenses(ctx);
     const result = runExpenseCategorizer(ctx.db, body);
     ctx.services.recordEvent("apps.expense_categorizer.run", "banking-service", {
       categorizedCount: result.categorizedCount,
@@ -467,6 +472,8 @@ export const categorizerTest = defineOp({
   input: CategorizerTestInput,
   run: (ctx, body) => {
     bankingEnv(ctx);
+    // It reads (and a run changes) every expense, hidden clients' and teammates' included.
+    requireAllExpenses(ctx);
     const result = categorizeTransaction(ctx.db, body);
     return { ok: true as const, data: result, ...result };
   },

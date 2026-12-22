@@ -184,6 +184,9 @@ function linksAllowed(ctx: OpContext, links: LinkRef[], access: FileAccess): boo
         }
       }
     } else if (link.entityType === "expense") {
+      // A receipt: the Expenses module first, as the other branches check their record's module.
+      const path = `/api/expenses/${encodeURIComponent(link.entitySourceId)}`;
+      if (!checkApiEndpointPermission(ACCESS_METHOD[access], path, perms).allowed) return false;
       if (!ownedExpense) {
         const scope = scopeOf(ctx);
         ownedExpense = (id) => {
@@ -264,6 +267,13 @@ function unlinkedAllowed(
     return access === "read" || mayChangeBusinessProfile(ctx);
   }
   if (listing && raw.inlineImage === true) return false;
+  // A receipt waiting to be filed (uploaded or emailed in): the Expenses module, as a filed one.
+  if (
+    raw.inlineImage !== true &&
+    (raw.entityType === "expense" || raw.origin === "email" || !raw.entityType) &&
+    !checkApiEndpointPermission(ACCESS_METHOD[access], "/api/expenses", perms).allowed
+  )
+    return false;
   const scope = scopeOf(ctx);
   if (scope.expenses === "all") return true;
   return typeof raw.uploadedBy === "string" && scope.ownerIds.has(raw.uploadedBy);

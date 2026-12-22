@@ -456,9 +456,14 @@ function parseCreditRefundId(id: string) {
 }
 
 /** Banking and the generic resource list must agree with Reconcile, including old one-way transfers. */
-export function bankTransactionListRow(db: DatabaseClient, tx: BankTransactionRow) {
+export function bankTransactionListRow(
+  db: DatabaseClient,
+  tx: BankTransactionRow,
+  /** The match as the reader may see it (Client Access hides other clients' labels). */
+  visibleMatch: (match: TransactionMatch | null) => TransactionMatch | null = (m) => m,
+) {
   const marked = tx.status === "matched" && !tx.matchedExpenseSourceId;
-  const match = marked ? transactionMatch(db, tx) : null;
+  const match = marked ? visibleMatch(transactionMatch(db, tx)) : null;
   return {
     ...tx,
     title: tx.merchant || tx.description,

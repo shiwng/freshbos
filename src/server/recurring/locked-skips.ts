@@ -48,11 +48,18 @@ const KIND_LABEL: Record<LockedSkipKind, string> = {
 };
 
 /** The notification's text: a title and one line per template with its skipped dates. */
-export function lockedSkipsNotification(payload: Record<string, unknown>): {
+export function lockedSkipsNotification(
+  payload: Record<string, unknown>,
+  /** Which templates the reader may see (Client Access): the others are left out. */
+  visible: (skip: LockedSkip) => boolean = () => true,
+): {
   title: string;
   message: string;
 } {
-  const items = Array.isArray(payload.items) ? (payload.items as LockedSkip[]) : [];
+  const items = (Array.isArray(payload.items) ? (payload.items as LockedSkip[]) : []).filter(
+    visible,
+  );
+  if (!items.length) return { title: "", message: "" };
   const count = items.reduce((n, s) => n + (Array.isArray(s.dates) ? s.dates.length : 0), 0);
   const title = `${count} missed ${count === 1 ? "date was" : "dates were"} skipped: the books are locked`;
   const lines = items.map(

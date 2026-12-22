@@ -48,6 +48,18 @@ import type { OpContext } from "./types";
 // Dashboard
 // ---------------------------------------------------------------------------
 
+/**
+ * Members who see only their own time or expenses (employees, contractors) or only their assigned
+ * projects: the dashboard's business-wide totals of that work aren't theirs to see.
+ */
+function ownWorkOnly(ctx: OpContext, what: "time" | "expenses"): boolean {
+  if (!ctx.session) return false;
+  const scope = scopeOf(ctx);
+  return what === "time"
+    ? scope.timeEntries === "own" || scope.projects === "assigned"
+    : scope.expenses === "own";
+}
+
 export const DashboardInput = z.object({
   /** ISO currency code; default: the business base currency. */
   currency: z.string().trim().max(10).optional(),
@@ -74,9 +86,10 @@ export const dashboard = defineOp({
       invoices: mayRead(ctx, "/api/resources/invoices"),
       estimates: mayRead(ctx, "/api/resources/estimates"),
       payments: mayRead(ctx, "/api/resources/payments"),
-      expenses: mayRead(ctx, "/api/expenses"),
+      expenses: mayRead(ctx, "/api/expenses") && !ownWorkOnly(ctx, "expenses"),
       profitAndLoss: mayRead(ctx, "/api/reports/profit-loss"),
-      unbilledTime: mayRead(ctx, "/api/resources/timeEntries"),
+      // Totals of everyone's time and expenses: not for members who see only their own.
+      unbilledTime: mayRead(ctx, "/api/resources/timeEntries") && !ownWorkOnly(ctx, "time"),
       bankConnections: mayRead(ctx, "/api/resources/bankConnections"),
       resources: mayRead(ctx, "/api/import/freshbooks"),
     };
@@ -119,7 +132,7 @@ export const dashboardUnbilledTime = defineOp({
     const allowClient = clientFilterOf(ctx);
     const options = { year, start, end, currency: currency || undefined };
     // Only for members who can open time entries (Team Members → Time Tracking or Projects).
-    const sees = mayRead(ctx, "/api/resources/timeEntries");
+    const sees = mayRead(ctx, "/api/resources/timeEntries") && !ownWorkOnly(ctx, "time");
     return withRequestCache(db, () => ({
       unbilledTime: sees
         ? summarizeUnbilledTime(db, allowClient ? { ...options, allowClient } : options)
@@ -210,6 +223,12 @@ export const ReportInput = z.object({
   cursor: z.string().max(300).optional(),
 });
 
+const PROFITABILITY_REPORTS: ReadonlySet<string> = new Set([
+  "project-profitability",
+  "profitability-summary",
+  "profitability-details",
+]);
+
 /** Runs one report for the caller: the checks GET /api/reports/:type and Send… share. */
 function runReportFor(
   ctx: OpContext,
@@ -233,6 +252,27 @@ function runReportFor(
     throw new OpError(400, "The start date must be on or before the end date");
   // Members who see only their own time see only that in Time Entry Details (#588).
   const scope = scopeOf(ctx);
+  const baseType = baseReportType(type);
+  // These read every project's time and expenses (profitability) or every change in the books
+  // (the Audit Log), with no way to narrow them to one member's own work: members limited to
+  // their own time, expenses or assigned projects can't run them.
+  const memberModules = sessionOf(ctx).member.permissions.modules;
+  const ownOnly = PROFITABILITY_REPORTS.has(baseType)
+    ? scope.timeEntries === "own" || scope.expenses === "own" || scope.projects === "assigned"
+    : baseType === "audit-log" &&
+      // The Audit Log already leaves out the events of modules the member doesn't have.
+      ((scope.expenses === "own" && memberModules.expenses) ||
+        (scope.timeEntries === "own" && (memberModules.timeTracking || memberModules.projects)) ||
+        (scope.projects === "assigned" && (memberModules.projects || memberModules.clients)));
+  if (ownOnly)
+    throw new OpError(403, "This report covers the whole team's work, and you see only your own");
+  // Profitability shows each project's invoiced revenue and its expenses: only for members whose
+  // modules open those records too.
+  if (
+    PROFITABILITY_REPORTS.has(baseType) &&
+    (!mayRead(ctx, "/api/resources/invoices") || !mayRead(ctx, "/api/expenses"))
+  )
+    throw new OpError(403, "This report shows invoices and expenses, which your role can't open");
   const ownTime =
     scope.timeEntries === "own"
       ? { ownerIds: scope.ownerIds, managedProjectIds: scope.managedProjectIds }
@@ -251,6 +291,8 @@ function runReportFor(
       ownTime,
       ownExpenses,
       seesRates,
+      // The Retainer Summary lists the period's time entries only to members who open time.
+      seesTime: mayRead(ctx, "/api/resources/timeEntries"),
       currentUserSourceId: member.userSourceId,
       modules,
     }),
