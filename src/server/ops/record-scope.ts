@@ -395,7 +395,8 @@ function bodyValues(body: Record<string, unknown>, ...keys: string[]): string[] 
 /**
  * Members who see only their assigned projects put expenses and mileage trips only on those, as
  * they log time only on those: a project they aren't on (even one with no client, or a client they
- * work with) is refused. An expense already on such a project may keep it (`current`).
+ * work with) is a 404, as a project they can't see. An expense already on such a project may keep
+ * it (`current`).
  */
 export function assertExpenseProjectAssigned(
   ctx: OpContext,
@@ -413,7 +414,7 @@ export function assertExpenseProjectAssigned(
     "projectid",
   )) {
     if (projectId !== (current ?? undefined) && !canSeeProject(scope, projectId))
-      throw new OpError(403, "You can only add expenses to projects you're assigned to");
+      throw new OpError(404, "Project not found");
   }
 }
 

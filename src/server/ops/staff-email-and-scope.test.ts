@@ -365,16 +365,16 @@ describe("own time only and assigned projects only", () => {
       date: "2026-12-03",
       projectSourceId,
     });
-    expect((await as(employee.cookie, "POST", "/api/expenses", expense(other))).status).toBe(403);
+    expect((await as(employee.cookie, "POST", "/api/expenses", expense(other))).status).toBe(404);
     expect(
       (await as(employee.cookie, "POST", "/api/resources/expenses", expense(other))).status,
-    ).toBe(403);
+    ).toBe(404);
     const ok = await as(employee.cookie, "POST", "/api/expenses", expense(assigned));
     expect(ok.status, JSON.stringify(ok.json)).toBe(201);
     const moved = await as(employee.cookie, "PUT", `/api/expenses/${ok.json.data.sourceId}`, {
       projectSourceId: other,
     });
-    expect(moved.status).toBe(403);
+    expect(moved.status).toBe(404);
     const trip = (projectSourceId: string) => ({
       date: "2026-12-03",
       distance: "10",
@@ -382,7 +382,7 @@ describe("own time only and assigned projects only", () => {
       projectSourceId,
     });
     expect((await as(employee.cookie, "POST", "/api/expenses/mileage", trip(other))).status).toBe(
-      403,
+      404,
     );
     const okTrip = await as(employee.cookie, "POST", "/api/expenses/mileage", trip(assigned));
     expect(okTrip.status, JSON.stringify(okTrip.json)).toBe(201);
