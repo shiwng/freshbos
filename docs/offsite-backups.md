@@ -222,6 +222,12 @@ running Freshbos to restore into (the same one, or a new deployment: see
    Leave out `BACKUP_PASSPHRASE` to be asked for it. A wrong passphrase, or a damaged or cut-off
    file, is reported and nothing half-decrypted is kept.
 
+   Each file also records where it belongs (its backup folder, or its file's key), and a file
+   found in another file's place, such as one backup's database copied into another's folder, is
+   refused. Keep the folder layout so this can be checked. Files written by earlier versions don't
+   record it: they still decrypt and restore, with a warning, and a restored file is then
+   checked against the SHA-256 its record has, where there is one.
+
 3. **Restore the database**, from the command line:
 
    ```sh

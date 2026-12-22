@@ -460,6 +460,8 @@ export async function parseBackupSqlStream(
     if (tail) await feed(tail);
   } catch (err) {
     if (err instanceof BackupFormatError) throw err;
+    // A chunk that couldn't be decrypted (offsite/encryption.ts) says why itself.
+    if (err instanceof Error && err.name === "BackupDecryptError") throw err;
     throw new BackupFormatError("This backup file isn't valid UTF-8 text.");
   }
 

@@ -430,6 +430,7 @@ describe("pruning unused copied files (#940)", () => {
       await encryptBytes(
         await newBackupKey(PASS),
         new TextEncoder().encode(JSON.stringify({ fileKeys: [] })),
+        `manifest:${day1}`,
       ),
     );
     await deleteStoredFile(t, "receipts/gone.pdf");
@@ -624,7 +625,11 @@ describe("pruning unused copied files (#940)", () => {
     const key = await newBackupKey(PASS);
     s3.objects.set(
       `freshbos/backups/${day1}/manifest.json.enc`,
-      await encryptBytes(key, new TextEncoder().encode(JSON.stringify({ fileKeys: [] }))),
+      await encryptBytes(
+        key,
+        new TextEncoder().encode(JSON.stringify({ fileKeys: [] })),
+        `manifest:${day1}`,
+      ),
     );
     await deleteStoredFile(t, "receipts/gone.pdf");
     // Simulate gone.pdf already missing from S3 (404 on DELETE): tracking row should still be cleared.

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   BackupDecryptError,
   BackupEncryptor,
+  backupFileLabel,
+  backupFileLabelForPath,
   decryptBytes,
   decryptChunks,
   deriveBackupKey,
@@ -9,6 +11,7 @@ import {
   HEADER_BYTES,
   newBackupKey,
 } from "./encryption";
+import { encryptBytesV1 } from "./test-legacy-file";
 
 const PASS = "correct horse battery staple";
 
@@ -60,7 +63,8 @@ describe("backup encryption", () => {
 
   it("doesn't hold the file: ciphertext comes out as chunks fill", async () => {
     const enc = new BackupEncryptor(await newBackupKey(PASS), 4096);
-    expect((await enc.write(bytes(100))).byteLength).toBe(HEADER_BYTES);
+    // The header, with its (empty) label's length.
+    expect((await enc.write(bytes(100))).byteLength).toBe(HEADER_BYTES + 2);
     expect((await enc.write(bytes(5000))).byteLength).toBe(4 + 4096 + 16);
   });
 
@@ -105,5 +109,59 @@ describe("backup encryption", () => {
     const a = await encryptBytes(key, plain);
     const b = await encryptBytes(key, plain);
     expect(Buffer.from(a).equals(Buffer.from(b))).toBe(false);
+  });
+});
+
+describe("where a backup file belongs", () => {
+  it("refuses a file made for another place, and names its own", async () => {
+    const key = await newBackupKey(PASS);
+    const plain = new TextEncoder().encode("-- database");
+    const database = backupFileLabel({ kind: "database", folder: "freshbos-2026-12-20" });
+    const file = await encryptBytes(key, plain, database);
+    expect(await decryptBytes(PASS, file, { expect: database })).toEqual(plain);
+    let seen = "";
+    await decryptBytes(PASS, file, { onLabel: (label) => (seen = label) });
+    expect(seen).toBe(database);
+    // In a stored file's place, or another backup folder's.
+    await expect(
+      decryptBytes(PASS, file, { expect: backupFileLabel({ kind: "file", key: "logo.png" }) }),
+    ).rejects.toThrow(/belongs elsewhere/);
+    await expect(
+      decryptBytes(PASS, file, {
+        expect: backupFileLabel({ kind: "database", folder: "freshbos-2026-12-21" }),
+      }),
+    ).rejects.toThrow(/belongs elsewhere/);
+    // A header edited to name another place no longer decrypts.
+    const edited = await encryptBytes(key, plain, database.replace("20", "21"));
+    const forged = file.slice();
+    forged.set(edited.subarray(HEADER_BYTES, HEADER_BYTES + 2 + database.length), HEADER_BYTES);
+    await expect(
+      decryptBytes(PASS, forged, { expect: database.replace("20", "21") }),
+    ).rejects.toThrow(BackupDecryptError);
+  });
+
+  it("still opens a file from before labels, and says so, unless the backup has them", async () => {
+    const plain = new TextEncoder().encode("older");
+    const file = await encryptBytesV1(PASS, plain);
+    let legacy = false;
+    expect(
+      await decryptBytes(PASS, file, {
+        expect: backupFileLabel({ kind: "file", key: "logo.png" }),
+        onLegacy: () => (legacy = true),
+      }),
+    ).toEqual(plain);
+    expect(legacy).toBe(true);
+    await expect(decryptBytes(PASS, file, { current: true })).rejects.toThrow(/older format/);
+  });
+
+  it("reads a file's place from the downloaded layout", () => {
+    expect(backupFileLabelForPath("freshbos/backups/freshbos-1/database.sql.enc")).toBe(
+      "database:freshbos-1",
+    );
+    expect(backupFileLabelForPath("backups/freshbos-1/manifest.json.enc")).toBe(
+      "manifest:freshbos-1",
+    );
+    expect(backupFileLabelForPath("freshbos/files/receipts/a.pdf.enc")).toBe("file:receipts/a.pdf");
+    expect(backupFileLabelForPath("database.sql.enc")).toBeUndefined();
   });
 });

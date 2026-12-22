@@ -14,7 +14,12 @@ import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
-import { BackupDecryptError, decryptChunks, deriveBackupKey } from "../server/offsite/encryption";
+import {
+  BackupDecryptError,
+  backupFileLabelForPath,
+  decryptChunks,
+  deriveBackupKey,
+} from "../server/offsite/encryption";
 
 function arg(name: string): string | undefined {
   const args = process.argv.slice(2);
@@ -65,6 +70,7 @@ async function main() {
   const files = await encryptedFiles(path.resolve(input));
   if (!files.length) throw new Error(`No .enc files in ${input}`);
   let failed = 0;
+  let legacy = 0;
   for (const { file, relative } of files) {
     const target = path.resolve(outDir, relative.replace(/\.enc$/, ""));
     if (!target.startsWith(`${outDir}${path.sep}`))
@@ -76,6 +82,12 @@ async function main() {
       for await (const chunk of decryptChunks(
         createReadStream(file) as AsyncIterable<Uint8Array>,
         keyFor,
+        {
+          expect: backupFileLabelForPath(relative),
+          onLegacy: () => {
+            legacy++;
+          },
+        },
       ))
         if (!writer.write(chunk)) await once(writer, "drain");
       writer.end();
@@ -90,6 +102,10 @@ async function main() {
     }
   }
   console.log(`Decrypted ${files.length - failed} of ${files.length} files into ${outDir}.`);
+  if (legacy)
+    console.warn(
+      `${legacy} of them were written by an older version, which doesn't record where each file belongs: decrypt only copies from storage you trust.`,
+    );
   if (failed) process.exit(1);
 }
 

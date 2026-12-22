@@ -6,19 +6,77 @@
  * provider, or anyone who gets the bucket, can't read the copies; and a copy can be restored
  * without the Cloudflare account or its SETTINGS_ENCRYPTION_KEY.
  *
- * File format (version 1), streamed in chunks so a large file never has to be held in memory:
+ * File format (version 2), streamed in chunks so a large file never has to be held in memory:
  *
- *   header  "FBOSENC1" | iterations (u32 BE) | salt (16) | nonce prefix (8) | chunk size (u32 BE)
+ *   header  "FBOSENC2" | iterations (u32 BE) | salt (16) | nonce prefix (8) | chunk size (u32 BE)
+ *           | label length (u16 BE) | label (UTF-8)
  *   chunks  ciphertext length (u32 BE) | AES-256-GCM ciphertext and tag
  *
  * Chunk n is encrypted with the IV nonce prefix | n (u32 BE) and the additional data
  * header | n (u32 BE) | 1 for the last chunk, 0 otherwise. So chunks can't be reordered, dropped,
  * moved between files or cut off at the end without decryption failing. Every file has at least
  * one (possibly empty) last chunk.
+ *
+ * The label names what the file is and where it belongs (backupFileLabel): its kind, and its
+ * backup folder or its stored file's key. It's part of the header, so it's authenticated with every
+ * chunk, and a reader that knows what it asked for (`expect`) refuses a file made for another
+ * place: one copy put in place of another under the same passphrase doesn't decrypt as it.
+ *
+ * Version 1 ("FBOSENC1") is the same without the label. Files written by earlier versions are
+ * version 1 and still decrypt (`legacy` is reported), unless the reader asks for version 2.
  */
 
-const MAGIC = new TextEncoder().encode("FBOSENC1");
+const MAGIC_V1 = new TextEncoder().encode("FBOSENC1");
+const MAGIC = new TextEncoder().encode("FBOSENC2");
+/** The header's fixed part (all of a version 1 header; a version 2 header adds its label). */
 export const HEADER_BYTES = MAGIC.length + 4 + 16 + 8 + 4;
+/** The longest label a header may carry. */
+const MAX_LABEL_BYTES = 2048;
+
+/**
+ * What a backup file is and where it belongs, bound into its encryption: the database and manifest
+ * of one backup folder (the folder's own name, as `freshbos-<time>`, without the path prefix or
+ * slashes), or one stored file (its
+ * storage key, the same in every backup that shares it).
+ */
+export function backupFileLabel(
+  file:
+    | { kind: "database"; folder: string }
+    | { kind: "manifest"; folder: string }
+    | { kind: "file"; key: string },
+): string {
+  if (file.kind === "file") return `file:${file.key}`;
+  return `${file.kind}:${file.folder}`;
+}
+
+/**
+ * What a file must be, from where it sits in the downloaded layout (`backups/<folder>/…`,
+ * `files/<key>.enc`), or undefined when the path doesn't say (a single file on its own).
+ */
+export function backupFileLabelForPath(relative: string): string | undefined {
+  const parts = relative.split(/[\\/]/).filter(Boolean);
+  const backups = parts.lastIndexOf("backups");
+  if (backups >= 0 && parts.length === backups + 3) {
+    const [folder, name] = parts.slice(backups + 1);
+    if (name === "database.sql.enc") return backupFileLabel({ kind: "database", folder });
+    if (name === "manifest.json.enc") return backupFileLabel({ kind: "manifest", folder });
+  }
+  const files = parts.indexOf("files");
+  if (files >= 0 && parts.length > files + 1 && relative.endsWith(".enc"))
+    return backupFileLabel({
+      kind: "file",
+      key: parts
+        .slice(files + 1)
+        .join("/")
+        .slice(0, -4),
+    });
+  return undefined;
+}
+
+/** A backup folder's own name (`freshbos-<time>`) from its path (`<prefix>backups/<name>/`). */
+export function backupFolderName(path: string): string {
+  return path.split("/").filter(Boolean).at(-1) ?? "";
+}
 /** Plaintext bytes per chunk. */
 export const CHUNK_BYTES = 1024 * 1024;
 const TAG_BYTES = 16;
@@ -110,13 +168,21 @@ export class BackupEncryptor {
   constructor(
     private readonly backupKey: BackupKey,
     private readonly chunkBytes = CHUNK_BYTES,
+    label = "",
   ) {
+    const labelBytes = new TextEncoder().encode(label);
+    if (labelBytes.byteLength > MAX_LABEL_BYTES)
+      throw new Error("The backup file label is too long");
+    const labelLength = new Uint8Array(2);
+    new DataView(labelLength.buffer).setUint16(0, labelBytes.byteLength);
     this.header = concat([
       MAGIC,
       u32(backupKey.iterations),
       backupKey.salt,
       this.noncePrefix,
       u32(chunkBytes),
+      labelLength,
+      labelBytes,
     ]);
   }
 
@@ -174,19 +240,39 @@ export class BackupEncryptor {
 }
 
 /** Encrypts a whole buffer (small files, tests). */
-export async function encryptBytes(backupKey: BackupKey, plain: Uint8Array): Promise<Uint8Array> {
-  const enc = new BackupEncryptor(backupKey);
+export async function encryptBytes(
+  backupKey: BackupKey,
+  plain: Uint8Array,
+  label = "",
+): Promise<Uint8Array> {
+  const enc = new BackupEncryptor(backupKey, CHUNK_BYTES, label);
   return concat([await enc.write(plain), await enc.finish()]);
 }
+
+export type DecryptOptions = {
+  /**
+   * The label the file must carry (backupFileLabel). A version 2 file with another label is
+   * refused. A version 1 file has none: it decrypts, and `onLegacy` is called, unless `current`.
+   */
+  expect?: string;
+  /** Refuse a version 1 file (one written before files carried their label). */
+  current?: boolean;
+  /** Called once when the file is version 1. */
+  onLegacy?: () => void;
+  /** Called with the label of a version 2 file. */
+  onLabel?: (label: string) => void;
+};
 
 /**
  * Decrypts a backup file as it is read, yielding the plaintext chunk by chunk. `keyFor` derives the
  * key for a header's salt (callers cache it: a backup's files share one salt). Throws
- * BackupDecryptError for a wrong passphrase, a damaged or cut-off file, or not a backup file.
+ * BackupDecryptError for a wrong passphrase, a damaged or cut-off file, not a backup file, or one
+ * made for another place in the backup (`options.expect`).
  */
 export async function* decryptChunks(
   source: AsyncIterable<Uint8Array>,
   keyFor: (salt: Uint8Array, iterations: number) => Promise<CryptoKey>,
+  options: DecryptOptions = {},
 ): AsyncGenerator<Uint8Array> {
   let buffer: Uint8Array = new Uint8Array();
   let header: Uint8Array | null = null;
@@ -208,8 +294,33 @@ export async function* decryptChunks(
   if (!(await fill(HEADER_BYTES)))
     throw new BackupDecryptError("This isn't an encrypted Freshbos backup file (it's too short).");
   header = buffer.slice(0, HEADER_BYTES);
-  if (!MAGIC.every((b, i) => header![i] === b))
+  const v2 = MAGIC.every((b, i) => header![i] === b);
+  if (!v2 && !MAGIC_V1.every((b, i) => header![i] === b))
     throw new BackupDecryptError("This isn't an encrypted Freshbos backup file.");
+  let headerBytes = HEADER_BYTES;
+  if (v2) {
+    if (!(await fill(HEADER_BYTES + 2)))
+      throw new BackupDecryptError("This backup file's header is damaged.");
+    const labelBytes = new DataView(buffer.buffer, buffer.byteOffset + HEADER_BYTES, 2).getUint16(
+      0,
+    );
+    if (labelBytes > MAX_LABEL_BYTES || !(await fill(HEADER_BYTES + 2 + labelBytes)))
+      throw new BackupDecryptError("This backup file's header is damaged.");
+    headerBytes = HEADER_BYTES + 2 + labelBytes;
+    header = buffer.slice(0, headerBytes);
+    const label = new TextDecoder().decode(header.subarray(HEADER_BYTES + 2));
+    if (options.expect !== undefined && label !== options.expect)
+      throw new BackupDecryptError(
+        "This backup file belongs elsewhere in the backup: it was put in another file's place.",
+      );
+    options.onLabel?.(label);
+  } else {
+    if (options.current)
+      throw new BackupDecryptError(
+        "This backup file is in an older format than the rest of its backup: it was put in another file's place.",
+      );
+    options.onLegacy?.();
+  }
   const iterations = readU32(header, MAGIC.length);
   const salt = header.slice(MAGIC.length + 4, MAGIC.length + 20);
   prefix = header.slice(MAGIC.length + 20, MAGIC.length + 28);
@@ -222,7 +333,7 @@ export async function* decryptChunks(
   )
     throw new BackupDecryptError("This backup file's header is damaged.");
   key = await keyFor(salt, iterations);
-  buffer = buffer.slice(HEADER_BYTES);
+  buffer = buffer.slice(headerBytes);
   for (;;) {
     if (!(await fill(4))) {
       if (buffer.byteLength === 0 && sawLast) return;
@@ -266,13 +377,19 @@ export async function* decryptChunks(
 }
 
 /** Decrypts a whole buffer (small files, tests). */
-export async function decryptBytes(passphrase: string, file: Uint8Array): Promise<Uint8Array> {
+export async function decryptBytes(
+  passphrase: string,
+  file: Uint8Array,
+  options: DecryptOptions = {},
+): Promise<Uint8Array> {
   const parts: Uint8Array[] = [];
   async function* one() {
     yield file;
   }
-  for await (const part of decryptChunks(one(), (salt, iterations) =>
-    deriveBackupKey(passphrase, salt, iterations),
+  for await (const part of decryptChunks(
+    one(),
+    (salt, iterations) => deriveBackupKey(passphrase, salt, iterations),
+    options,
   ))
     parts.push(part);
   return concat(parts);

@@ -20,7 +20,13 @@ import { STORED_FILES_SQL } from "../storage/stored-files";
 import type { HostResolver } from "../webhooks/destination";
 import { isNotFoundError, OffsiteStorageError } from "./destination";
 import type { OffsiteDestination } from "./destination";
-import { BackupDecryptError, decryptBytes, decryptChunks, deriveBackupKey } from "./encryption";
+import {
+  BackupDecryptError,
+  backupFileLabel,
+  decryptBytes,
+  decryptChunks,
+  deriveBackupKey,
+} from "./encryption";
 import { createGoogleDriveClient, googleHosts, googleOAuthApp } from "./google-drive";
 import {
   BACKUPS_FOLDER,
@@ -149,10 +155,23 @@ export async function restoreOffsiteDatabase(deps: {
 
   // Check optional manifest first: fast-fails a wrong passphrase before downloading a large SQL file
   // and gives us the backup's R2 file key list.
+  // Each file must be the one written for its place (encryption.ts): a manifest or database copied
+  // over from another folder, or a stored file put in their place, doesn't decrypt. A backup whose
+  // manifest carries its label was written with labels throughout, so its database must too.
   let manifestFileKeys: string[] | null = null;
+  let labelled = false;
+  let legacy = false;
   try {
     const encryptedManifest = await deps.client.getObject(`${folderKey}manifest.json.enc`);
-    const plainManifest = await decryptBytes(deps.passphrase, encryptedManifest);
+    const plainManifest = await decryptBytes(deps.passphrase, encryptedManifest, {
+      expect: backupFileLabel({ kind: "manifest", folder }),
+      onLabel: () => {
+        labelled = true;
+      },
+      onLegacy: () => {
+        legacy = true;
+      },
+    });
     manifestFileKeys = parseManifestFileKeys(plainManifest);
   } catch (err) {
     if (err instanceof BackupDecryptError) {
@@ -181,11 +200,21 @@ export async function restoreOffsiteDatabase(deps: {
 
   const staging = createStreamingRestore(deps.sqlite);
   try {
-    const decryptedChunks = decryptChunks(streamOf(encryptedStream), keyFor);
+    const decryptedChunks = decryptChunks(streamOf(encryptedStream), keyFor, {
+      expect: backupFileLabel({ kind: "database", folder }),
+      current: labelled,
+      onLegacy: () => {
+        legacy = true;
+      },
+    });
     await parseBackupSqlStream(decryptedChunks, (stmt) => {
       staging.apply(stmt);
     });
     const restoreId = staging.finalize();
+    if (legacy)
+      console.warn(
+        `Off-site restore: ${folder} was written by an older version, whose files don't say where they belong; restore it only from storage you trust.`,
+      );
     const point = deps.createRestorePoint ? await deps.createRestorePoint() : null;
     const committed = runRestore(deps.sqlite, { step: "commit", restoreId });
     if (committed.step !== "commit") throw new OpError(500, "Restore did not commit.");
@@ -274,11 +303,12 @@ async function decryptStreamToBytes(
   stream: ReadableStream<Uint8Array>,
   keyFor: (salt: Uint8Array, iterations: number) => Promise<CryptoKey>,
   size: number,
+  label: string,
 ): Promise<Uint8Array> {
   let out = new Uint8Array(Math.min(Math.max(size, 0), MAX_RESTORE_FILE_BYTES));
   let total = 0;
   try {
-    for await (const part of decryptChunks(streamOf(stream), keyFor)) {
+    for await (const part of decryptChunks(streamOf(stream), keyFor, { expect: label })) {
       const end = total + part.byteLength;
       if (end > MAX_RESTORE_FILE_BYTES) {
         throw new BackupDecryptError("A backed-up file exceeds the maximum allowed file size.");
@@ -296,6 +326,32 @@ async function decryptStreamToBytes(
     throw err;
   }
   return out.subarray(0, total);
+}
+
+/**
+ * The restored records' SHA-256 for a stored file, where they have one: the copied-back bytes must
+ * match it (files written before labels, version 1, are only checked this way).
+ */
+async function checkRecordedHash(sqlite: SqliteDatabase, key: string, bytes: Uint8Array) {
+  const recorded = new Set(
+    (
+      sqlite
+        .prepare(`SELECT DISTINCT sha256 FROM (${STORED_FILES_SQL}) WHERE key = ?`)
+        .all(key) as Array<{ sha256: string | null }>
+    )
+      .map((r) => (r.sha256 ?? "").toLowerCase())
+      .filter((hash) => /^[0-9a-f]{64}$/.test(hash)),
+  );
+  if (recorded.size === 0) return;
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>),
+  );
+  let hex = "";
+  for (const b of digest) hex += b.toString(16).padStart(2, "0");
+  if (!recorded.has(hex))
+    throw new BackupDecryptError(
+      `${key} in the backup doesn't match the file its record describes, so it wasn't copied back.`,
+    );
 }
 
 /**
@@ -395,7 +451,13 @@ export async function runOffsiteRestoreStep(deps: OffsiteRestoreStepDeps): Promi
     const objectKey = `${job.pathPrefix}${FILES_FOLDER}${file.key}.enc`;
     try {
       const stream = await client.getObjectStream(objectKey);
-      const bytes = await decryptStreamToBytes(stream, keyFor, file.size);
+      const bytes = await decryptStreamToBytes(
+        stream,
+        keyFor,
+        file.size,
+        backupFileLabel({ kind: "file", key: file.key }),
+      );
+      await checkRecordedHash(deps.sqlite, file.key, bytes);
       await deps.storage.put(file.key, bytes, file.contentType);
       recordRestoreFileOutcome(
         deps.sqlite,

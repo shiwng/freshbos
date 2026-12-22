@@ -26,6 +26,7 @@ import {
   TEST_OWNER,
 } from "../test-utils";
 import { decryptBytes, encryptBytes, newBackupKey } from "./encryption";
+import { encryptBytesV1 } from "./test-legacy-file";
 import { sha256Hex } from "../../shared/agreements";
 import { offsiteRestorePendingAt, parseFolderTimestamp, runOffsiteRestoreStep } from "./restore";
 import { offsiteBackupPendingAt, runOffsiteBackupStep } from "./run";
@@ -883,6 +884,7 @@ describe("first-run setup off-site restore (#941)", () => {
         await encryptBytes(
           await newBackupKey(PASS),
           new TextEncoder().encode(JSON.stringify({ ...manifest, fileKeys: [] })),
+          "manifest:freshbos-2026-12-20T02-00-00-000Z",
         ),
       );
       s3.objects.delete(copy);
@@ -989,7 +991,11 @@ describe("parseBackupSqlStream", () => {
     const key = await newBackupKey(PASS);
     s3.objects.set(
       `freshbos/backups/${folder}/manifest.json.enc`,
-      await encryptBytes(key, new TextEncoder().encode(JSON.stringify({ tables: [], rows: 0 }))),
+      await encryptBytes(
+        key,
+        new TextEncoder().encode(JSON.stringify({ tables: [], rows: 0 })),
+        `manifest:${folder}`,
+      ),
     );
     t.storage.objects.clear();
 
@@ -1007,5 +1013,102 @@ describe("parseBackupSqlStream", () => {
       recordEvent: () => {},
     });
     expect(t.storage.objects.get("receipts/legacy.pdf")).toEqual(bytes);
+  });
+});
+
+describe("off-site files in another file's place", () => {
+  async function setUp() {
+    const s3 = fakeS3();
+    const t = createTestApp({}, { fetch: s3.fetch });
+    apps.push(t);
+    expect(
+      (await t.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER }))
+        .status,
+    ).toBe(200);
+    configure(t);
+    return { s3, t };
+  }
+  const restore = (t: TestApp, folder: string) =>
+    t.request("POST", "/api/backups/offsite/restore", {
+      folder,
+      passphrase: PASS,
+      password: TEST_OWNER.password,
+    });
+  const copyFiles = (t: TestApp, s3: ReturnType<typeof fakeS3>) =>
+    runOffsiteRestoreStep({
+      sqlite: t.sqlite,
+      storage: t.backend.services.storage,
+      fetch: s3.fetch,
+      recordEvent: () => {},
+    });
+
+  it("doesn't copy the database back as a stored file", async () => {
+    const { s3, t } = await setUp();
+    await addStoredFile(t, "logo.png", new TextEncoder().encode("PNG logo"), "image/png");
+    await runBackup(t, s3, Date.parse("2026-12-20T02:00:00Z"));
+    const folder = "freshbos-2026-12-20T02-00-00-000Z";
+    s3.objects.set(
+      "freshbos/files/logo.png.enc",
+      s3.objects.get(`freshbos/backups/${folder}/database.sql.enc`)!,
+    );
+    t.storage.objects.clear();
+
+    const restored = await restore(t, folder);
+    expect(restored.status, JSON.stringify(restored.json)).toBe(200);
+    await copyFiles(t, s3);
+    expect(t.storage.objects.has("logo.png")).toBe(false);
+    expect(readOffsiteRestoreStatus(t.sqlite)).toMatchObject({ failedFiles: 1, restoredFiles: 0 });
+  });
+
+  it("refuses an older backup's database put in a newer one's folder", async () => {
+    const { s3, t } = await setUp();
+    const day1 = "freshbos-2026-12-20T02-00-00-000Z";
+    const day2 = "freshbos-2026-12-21T02-00-00-000Z";
+    await runBackup(t, s3, Date.parse("2026-12-20T02:00:00Z"));
+    await runBackup(t, s3, Date.parse("2026-12-21T02:00:00Z"));
+    s3.objects.set(
+      `freshbos/backups/${day2}/database.sql.enc`,
+      s3.objects.get(`freshbos/backups/${day1}/database.sql.enc`)!,
+    );
+    const restored = await restore(t, day2);
+    expect(restored.status).toBe(400);
+    expect(restored.json.error).toMatch(/belongs elsewhere/);
+    // Nor an older-format file in a backup written with labels.
+    s3.objects.set(
+      `freshbos/backups/${day2}/database.sql.enc`,
+      await encryptBytesV1(PASS, new TextEncoder().encode("-- nothing\n")),
+    );
+    const older = await restore(t, day2);
+    expect(older.status).toBe(400);
+    expect(older.json.error).toMatch(/older format/);
+  });
+
+  it("checks an older-format file against the SHA-256 its record has", async () => {
+    const { s3, t } = await setUp();
+    const good = new TextEncoder().encode("%PDF-1.4 receipt");
+    await addStoredFile(t, "receipts/a.pdf", good);
+    await addStoredFile(t, "receipts/b.pdf", new TextEncoder().encode("%PDF-1.4 other"));
+    for (const [key, bytes] of [
+      ["receipts/a.pdf", good],
+      ["receipts/b.pdf", new TextEncoder().encode("%PDF-1.4 other")],
+    ] as const)
+      t.sqlite
+        .prepare("UPDATE files SET sha256 = ? WHERE local_path = ?")
+        .run(await sha256Hex(bytes), key);
+    await runBackup(t, s3, Date.parse("2026-12-20T02:00:00Z"));
+    const folder = "freshbos-2026-12-20T02-00-00-000Z";
+    // Copies from before labels: a's is right, b's slot holds other bytes.
+    s3.objects.set("freshbos/files/receipts/a.pdf.enc", await encryptBytesV1(PASS, good));
+    s3.objects.set(
+      "freshbos/files/receipts/b.pdf.enc",
+      await encryptBytesV1(PASS, new TextEncoder().encode("something else")),
+    );
+    t.storage.objects.clear();
+
+    expect((await restore(t, folder)).status).toBe(200);
+    await copyFiles(t, s3);
+    expect(t.storage.objects.get("receipts/a.pdf")).toEqual(good);
+    expect(t.storage.objects.has("receipts/b.pdf")).toBe(false);
+    expect(readOffsiteRestoreStatus(t.sqlite)).toMatchObject({ failedFiles: 1, restoredFiles: 1 });
   });
 });
