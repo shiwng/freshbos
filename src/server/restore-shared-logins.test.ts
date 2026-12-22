@@ -145,3 +145,51 @@ it("restores sign-in data only for logins that belong to this business alone", a
   expect((await signIn(globex, "lee@example.com", "Lees-first-password-1")).status).toBe(200);
   expect((await signIn(globex, "lee@example.com", "Lees-second-password-2")).status).toBe(401);
 }, 60_000);
+
+it("a restore that sets a login's password drops its earlier email confirmations", async () => {
+  const acme = createTestApp({}, { adminToken: TOKEN });
+  apps.push(acme);
+  expect(
+    (await acme.request("POST", "/api/setup", { business: TEST_BUSINESS, owner: TEST_OWNER }))
+      .status,
+  ).toBe(200);
+  const acmeId = acme.world.directory.service.registerBusiness("primary", "").businessId;
+  const { businessId, doName } = acme.world.directory.service.createBusiness("Globex Ltd.");
+  const globex = createTestApp({}, { world: acme.world, doName, businessId, adminToken: TOKEN });
+  apps.push(globex);
+  expect(
+    (
+      await globex.request("POST", "/api/setup", {
+        business: { ...TEST_BUSINESS, name: "Globex Ltd." },
+        owner: { ...TEST_OWNER, firstName: "Sam", email: "sam@globex.example.com" },
+      })
+    ).status,
+  ).toBe(200);
+  // Lee belongs to Globex only, and the install confirmed her address.
+  const lee = await globex.request("POST", "/api/team-members", {
+    firstName: "Lee",
+    email: "lee@example.com",
+    role: "admin",
+  });
+  const sam = globex.getCookie();
+  globex.setCookie("");
+  expect(
+    (
+      await globex.request("POST", "/api/auth/reset-password", {
+        token: new URL(lee.json.inviteUrl).searchParams.get("reset"),
+        password: "lees-own-password-1",
+      })
+    ).status,
+  ).toBe(200);
+  globex.verifySignInEmail("lee@example.com");
+  const dir = globex.world.directory.service;
+  const leeId = dir.findUserByEmail("lee@example.com")!.userId;
+  expect(dir.isEmailVerified(leeId, acmeId)).toBe(true);
+  // Globex's owner restores a backup, which sets Lee's password to the backup's.
+  globex.setCookie(sam);
+  await restore(globex, (await backUp(globex)).sql);
+  expect((await signIn(globex, "lee@example.com", "lees-own-password-1")).status).toBe(200);
+  // The install's confirmation no longer vouches for whoever knows that password.
+  expect(dir.isEmailVerified(leeId, acmeId)).toBe(false);
+  expect(dir.isEmailVerified(leeId)).toBe(false);
+});

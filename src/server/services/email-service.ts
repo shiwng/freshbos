@@ -454,7 +454,17 @@ export function businessEmailIsInstallOwned(db: DatabaseClient): boolean {
   if (!isEmailConfigured(db)) return false;
   const cfg = resolveEmailTransportConfig(db);
   if (cfg.provider === "cloudflare") return true;
-  if (cfg.provider === "smtp") return str(readEnv("SMTP_HOST")) !== null;
+  if (cfg.provider === "smtp") {
+    // The Worker's server with a user and password from Settings → Email is the business's own
+    // account on that server (its Sent folder or log may be readable): install-owned only when
+    // the credentials in use come from the Worker too, or there are none.
+    if (str(readEnv("SMTP_HOST")) === null) return false;
+    const envUser = str(readEnv("SMTP_USER"));
+    const envPass = str(readEnv("SMTP_PASS"));
+    return (
+      (cfg.user === null || cfg.user === envUser) && (cfg.pass === null || cfg.pass === envPass)
+    );
+  }
   const envKey =
     str(readEnv("EMAIL_API_KEY")) ??
     (cfg.provider === "resend"
@@ -472,6 +482,14 @@ export function emailTransportChangedByRole(db: DatabaseClient): string | null {
   const emails = isRecord(settings.emails) ? settings.emails : null;
   const role = emails?.transportChangedByRole;
   return typeof role === "string" && role.trim() ? role.trim().toLowerCase() : null;
+}
+
+/** User id of whoever last saved this business's sending setup, or null when unknown. */
+export function emailTransportChangedByUserId(db: DatabaseClient): string | null {
+  const settings = readSettings(db) as Record<string, unknown>;
+  const emails = isRecord(settings.emails) ? settings.emails : null;
+  const id = emails?.transportChangedByUserId;
+  return typeof id === "string" && id.trim() ? id.trim() : null;
 }
 
 /**

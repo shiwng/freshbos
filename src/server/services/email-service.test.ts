@@ -3,7 +3,9 @@ import { writeSettingsSection } from "../settings-store";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import {
   buildMimeMessage,
+  businessEmailIsInstallOwned,
   configureEmailBinding,
+  configureEmailRuntime,
   createEmailTransport,
   EmailNotConfiguredError,
   emailSetupProblem,
@@ -40,6 +42,7 @@ const message = {
 afterEach(() => {
   vi.unstubAllGlobals();
   configureEmailBinding(null);
+  configureEmailRuntime({ runtime: "node" });
 });
 
 describe("email transports", () => {
@@ -281,5 +284,29 @@ describe("what's missing when email isn't configured", () => {
       problem: null,
       activeProvider: "cloudflare",
     });
+  });
+});
+
+describe("whose mail a business's SMTP setup is", () => {
+  it("is the install's only when the server and the account in use both come from the Worker", () => {
+    const { db } = createTestApp();
+    configureEmailRuntime({ runtime: "worker", env: { SMTP_HOST: "smtp.example.com" } });
+    writeSettingsSection(db, "emails", { provider: "smtp", smtpFrom: "billing@example.com" });
+    // The Worker's server, no account at all: the install's.
+    expect(businessEmailIsInstallOwned(db)).toBe(true);
+    // The Worker's server with the business's own account on it: the business's mail.
+    writeSettingsSection(db, "emails", {
+      provider: "smtp",
+      smtpFrom: "billing@example.com",
+      smtpUser: "acme-books",
+      smtpPass: "acme-own-password",
+    });
+    expect(businessEmailIsInstallOwned(db)).toBe(false);
+    // The Worker sets the account too: that one is used, and it's the install's.
+    configureEmailRuntime({
+      runtime: "worker",
+      env: { SMTP_HOST: "smtp.example.com", SMTP_USER: "install", SMTP_PASS: "install-pass" },
+    });
+    expect(businessEmailIsInstallOwned(db)).toBe(true);
   });
 });

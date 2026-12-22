@@ -1075,19 +1075,26 @@ export class DirectoryService {
     if (opts.revokeSessions) revokeUserSessions(this.sqlite, userId, opts.keepToken ?? null);
     // Cancel any pending email-change links and unused password-reset links when a password is set.
     this.sqlite.prepare("DELETE FROM email_change_tokens WHERE user_id = ?").run(userId);
-    const resetRows = this.sqlite
-      .prepare("SELECT token_hash FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
-      .all(userId) as Array<{ token_hash: string }>;
-    if (resetRows.length) {
-      this.sqlite
-        .prepare("DELETE FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
-        .run(userId);
-      for (const row of resetRows) this.takeMeta(`link-sent-by:${row.token_hash}`);
-    }
+    this.cancelResetLinks(userId);
     // The password came from an emailed invite link (consumeUserToken): its address is confirmed.
     const emailed = parseSentNote(this.takeMeta(`invite-confirms:${userId}`));
     if (emailed && this.loginEmailOf(userId) === emailed.email)
       this.markEmailVerified(userId, emailed.email, emailed.by);
+  }
+
+  /** Cancels the person's unused password-reset links, with the notes kept for each. */
+  private cancelResetLinks(userId: string): void {
+    const resetRows = this.sqlite
+      .prepare("SELECT token_hash FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
+      .all(userId) as Array<{ token_hash: string }>;
+    if (!resetRows.length) return;
+    this.sqlite
+      .prepare("DELETE FROM auth_tokens WHERE user_source_id = ? AND purpose = 'reset'")
+      .run(userId);
+    for (const row of resetRows) {
+      this.takeMeta(`link-sent-by:${row.token_hash}`);
+      this.takeMeta(`link-sent-to:${row.token_hash}`);
+    }
   }
 
   revokeSessions(userId: string, exceptToken: string | null = null): void {
@@ -1117,6 +1124,10 @@ export class DirectoryService {
     }
     const { token, expiresAt } = createUserToken(this.sqlite, userId, purpose);
     if (sentBy) setMeta(this.sqlite, `link-sent-by:${sha256Hex(token)}`, sentBy);
+    // A reset link is emailed to the sign-in address of now: only that address is what using it
+    // proves, and only while it is still the login's (an email change may land in between).
+    const sentTo = purpose === "reset" ? this.loginEmailOf(userId) : null;
+    if (sentTo) setMeta(this.sqlite, `link-sent-to:${sha256Hex(token)}`, sentTo);
     return { token, expiresAt: expiresAt.toISOString() };
   }
 
@@ -1205,14 +1216,17 @@ export class DirectoryService {
       this.takeMeta(`invite-token:${businessId}:${consumed.userSourceId}`);
     }
     const sentBy = hash ? this.takeMeta(`link-sent-by:${hash}`) : null;
-    // A reset link is emailed to the sign-in address only: using it proves the person gets mail
-    // there, as far as the mail it went through can tell.
-    if (consumed.purpose === "reset")
-      this.markEmailVerified(
-        consumed.userSourceId,
-        this.loginEmailOf(consumed.userSourceId),
-        sentBy,
-      );
+    const sentTo = hash ? this.takeMeta(`link-sent-to:${hash}`) : null;
+    if (consumed.purpose === "reset") {
+      // A reset through mail one business reads (its own, or a link nobody emailed) gives that
+      // business's owner the password: earlier proofs of the address stop counting anywhere.
+      if (sentBy !== "install") this.forgetEmailConfirmations(consumed.userSourceId);
+      // The link went to the sign-in address it was made for: using it proves the person gets
+      // mail there, as far as the mail it went through can tell, if that is still the address.
+      const loginEmail = this.loginEmailOf(consumed.userSourceId);
+      if (sentTo && loginEmail === sentTo)
+        this.markEmailVerified(consumed.userSourceId, sentTo, sentBy);
+    }
     // So does an emailed invite link, once its password is set (setPassword makes the login).
     const emailed = hash ? this.takeMeta(`invite-emailed:${hash}`) : null;
     if (consumed.purpose === "invite" && emailed)
@@ -1259,6 +1273,18 @@ export class DirectoryService {
         .prepare("SELECT 1 AS x FROM email_verifications WHERE user_id = ? AND email = ?")
         .get(userId, email),
     );
+  }
+
+  /**
+   * Drops every record of the person having proved their sign-in address (and pending changes
+   * of it): for when their password was set by something a single business controls (a restore,
+   * or a reset link through that business's own mail), so the marks can't vouch for whoever now
+   * holds the password, to this business or any other.
+   */
+  private forgetEmailConfirmations(userId: string): void {
+    this.sqlite.prepare("DELETE FROM email_confirmations WHERE user_id = ?").run(userId);
+    this.sqlite.prepare("DELETE FROM email_verifications WHERE user_id = ?").run(userId);
+    this.sqlite.prepare("DELETE FROM email_verification_tokens WHERE user_id = ?").run(userId);
   }
 
   /** `by`: whose mail carried the link (a business id or "install"); null when unknown. */
@@ -1380,6 +1406,8 @@ export class DirectoryService {
       .prepare("UPDATE auth_user SET email = ?, email_verified = 1, updated_at = ? WHERE id = ?")
       .run(row.new_email, Date.now(), row.user_id);
     this.sqlite.prepare("DELETE FROM email_change_tokens WHERE user_id = ?").run(row.user_id);
+    // Reset links still open were emailed to the old address.
+    this.cancelResetLinks(row.user_id);
     this.markEmailVerified(row.user_id, row.new_email, row.sent_by);
     return { userId: row.user_id, oldEmail, newEmail: row.new_email };
   }
@@ -1874,6 +1902,10 @@ export class DirectoryService {
    * Where the person belongs, as far as account emails go: whether the login is this business's
    * alone (an active member here, of no other business, and invited nowhere else), whether they
    * are an Owner here, and another business they own (the one used last), if any.
+   *
+   * A membership another business suspended or archived (`inactive`) still counts as "elsewhere":
+   * that business can reactivate it, and the login would then open it with whatever password a
+   * business's own mail set. removeMember counts memberships of every status the same way.
    */
   accountMailFacts(
     businessId: string,
@@ -1881,12 +1913,15 @@ export class DirectoryService {
   ): { onlyHere: boolean; ownerHere: boolean; ownerOf: string | null } {
     const rows = this.listBusinessesOf(userId);
     const here = rows.find((b) => b.businessId === businessId);
+    const elsewhere = this.sqlite
+      .prepare("SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND business_id != ?")
+      .get(userId, businessId);
     const others = rows.filter((b) => b.businessId !== businessId);
     const owned = others
       .filter((b) => b.status === "active" && b.roleLabel === "Owner")
       .sort((a, b) => String(b.lastUsedAt ?? "").localeCompare(String(a.lastUsedAt ?? "")));
     return {
-      onlyHere: others.length === 0 && (!here || here.status === "active"),
+      onlyHere: !elsewhere && (!here || here.status === "active"),
       ownerHere: here?.status === "active" && here.roleLabel === "Owner",
       ownerOf: owned[0]?.businessId ?? null,
     };
@@ -2092,6 +2127,9 @@ export class DirectoryService {
       this.sqlite.prepare("DELETE FROM auth_two_factor WHERE user_id = ?").run(id);
       this.sqlite.prepare("DELETE FROM auth_account WHERE user_id = ?").run(id);
       this.sqlite.prepare("DELETE FROM auth_tokens WHERE user_source_id = ?").run(id);
+      // The password is now the backup's, which this business's owner may know: whatever proof
+      // the person gave of receiving mail at their address no longer stands for this login.
+      this.forgetEmailConfirmations(id);
     }
     const ownSet = new Set(own);
     // This business's access tokens: the backup's for its own logins; a shared login keeps its own.
