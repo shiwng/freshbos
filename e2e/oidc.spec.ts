@@ -14,7 +14,9 @@ test("Owner configures OIDC settings with fresh auth and login page shows SSO bu
     await page.goto("/settings");
     await page.getByRole("link", { name: /Single Sign-On \(OIDC\)/i }).click();
     await expect(page).toHaveURL(/\/settings\/oidc$/);
-    await expect(page.getByRole("heading", { name: /Single Sign-On \(OIDC\)/i })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: /Single Sign-On \(OIDC\)/i, level: 1 }),
+    ).toBeVisible();
 
     const callbackInput = page.getByLabel("Callback URL");
     await expect(callbackInput).toHaveValue(/\/api\/auth\/oidc\/callback$/);

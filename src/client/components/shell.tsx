@@ -567,7 +567,12 @@ function Sidebar({
       children: entry.children?.filter((child) => canUse(permissions, child.moduleKey)),
     }),
   );
-  const visibleUtilityNav = UTILITY_NAV.filter((entry) => canUse(permissions, entry.moduleKey));
+  const visibleUtilityNav = UTILITY_NAV.filter(
+    (entry) =>
+      canUse(permissions, entry.moduleKey) &&
+      // Off in the public demo (docs/demo.md).
+      !(session.state?.demo && entry.to === "/settings/mcp"),
+  );
 
   return (
     <aside className="sidebar" id="app-sidebar" aria-label="Sidebar" inert={inert}>

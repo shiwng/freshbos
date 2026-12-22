@@ -20,6 +20,8 @@ test("a visitor starts a demo and lands on a filled dashboard", async ({ page })
   await expect(page.getByRole("region", { name: "Demo" })).toContainText("This is a demo.");
   await expect(page.getByRole("region", { name: "Demo" })).toContainText(/deletes itself in 3 h/);
 
+  await expect(page.getByRole("link", { name: "AI Assistants" })).toHaveCount(0);
+
   await page.goto("/invoices");
   await expect(page.getByText("Globex Corporation").first()).toBeVisible();
 

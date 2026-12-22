@@ -86,10 +86,8 @@ Turnstile, Stripe, PayPal's sandbox and your own Sentry, if you set one (`src/se
 
 ## Try it locally
 
-Put `DEMO_MODE=1` in `.dev.vars` and start with an empty database:
-
 ```sh
-FRESHBOS_PERSIST_DIR=/tmp/freshbos-demo pnpm run dev
+FRESHBOS_DEMO=1 FRESHBOS_PERSIST_DIR=/tmp/freshbos-demo pnpm run dev
 ```
 
 Local development uses Turnstile's always-pass test keys. A deployed demo refuses those keys.
