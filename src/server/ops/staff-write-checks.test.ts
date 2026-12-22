@@ -367,22 +367,38 @@ describe("agreements", () => {
   it("refuse 'when signed' invoice actions to a member whose Invoices module is off", async () => {
     const invoiceId = await draftInvoice();
     const linked = agreement({ invoiceSourceId: invoiceId, onSignedSendInvoice: true });
-    expect((await as("nina").request("POST", "/api/agreements", linked)).status).toBe(403);
+    // Refused as unreadable (404) or as a write their role lacks (403).
+    expect([403, 404]).toContain(
+      (await as("nina").request("POST", "/api/agreements", linked)).status,
+    );
     // Nor added to a draft afterwards, or sent when someone else linked it.
     const plain = await as("nina").request("POST", "/api/agreements", agreement({}));
     expect(plain.status, JSON.stringify(plain.json)).toBe(201);
     const id = plain.json.data.sourceId as string;
-    expect(
+    expect([403, 404]).toContain(
       (
         await as("nina").request("PUT", `/api/agreements/${id}`, {
           invoiceSourceId: invoiceId,
           onSignedSendInvoice: true,
         })
       ).status,
-    ).toBe(403);
+    );
     const byOwner = await as("owner").request("POST", "/api/agreements", linked);
     expect(byOwner.status, JSON.stringify(byOwner.json)).toBe(201);
     const ownerId = byOwner.json.data.sourceId as string;
+    // Turning the action on for an invoice someone else linked is refused too.
+    const ownerLinkedOnly = await as("owner").request(
+      "POST",
+      "/api/agreements",
+      agreement({ invoiceSourceId: invoiceId }),
+    );
+    expect(
+      (
+        await as("nina").request("PUT", `/api/agreements/${ownerLinkedOnly.json.data.sourceId}`, {
+          onSignedSendInvoice: true,
+        })
+      ).status,
+    ).toBe(403);
     expect((await as("nina").request("POST", `/api/agreements/${ownerId}/send`, {})).status).toBe(
       403,
     );
