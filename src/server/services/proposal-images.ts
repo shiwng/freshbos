@@ -89,9 +89,18 @@ export async function readProposalImage(
   };
 }
 
+/** Most images one proposal PDF embeds. */
+const MAX_PROPOSAL_PDF_IMAGES = 30;
+/**
+ * Most bytes of stored images one proposal PDF reads, all images together: past it, the rest are
+ * left out (their alt text is shown). Each image is up to 10 MB, and the PDF copies them again.
+ */
+export const MAX_PROPOSAL_PDF_IMAGE_BYTES = 24 * 1024 * 1024;
+
 /**
  * The PNG and JPEG images of an estimate's proposal sections, decoded for the binary PDF, by file
- * id. Images that can't be read or decoded are left out (the PDF then shows their alt text).
+ * id. Images that can't be read or decoded are left out (the PDF then shows their alt text), and so
+ * are those past MAX_PROPOSAL_PDF_IMAGE_BYTES, by their stored size before they're read.
  */
 export async function loadProposalImages(
   db: DatabaseClient,
@@ -102,10 +111,22 @@ export async function loadProposalImages(
   if (!storage) return out;
   const est = db.select().from(estimates).where(eq(estimates.sourceId, estimateSourceId)).get();
   if (!est) return out;
-  for (const id of proposalImageIds(est).slice(0, 30)) {
+  let total = 0;
+  for (const id of proposalImageIds(est).slice(0, MAX_PROPOSAL_PDF_IMAGES)) {
     try {
+      const stored = db
+        .select({ byteLength: files.byteLength })
+        .from(files)
+        .where(eq(files.sourceId, id))
+        .get();
+      const storedBytes = Math.max(0, stored?.byteLength ?? 0);
+      if (total + storedBytes > MAX_PROPOSAL_PDF_IMAGE_BYTES) continue;
       const found = await readProposalImage(db, storage, est, id);
       if (!found) continue;
+      // Counted by the larger of its stored size and what was read (a missing or wrong size).
+      const size = Math.max(storedBytes, found.bytes.byteLength);
+      if (total + size > MAX_PROPOSAL_PDF_IMAGE_BYTES) continue;
+      total += size;
       const img = await pdfImageFrom(found.bytes);
       if (img) out.set(id, img);
     } catch {
@@ -113,4 +134,25 @@ export async function loadProposalImages(
     }
   }
   return out;
+}
+
+const proposalPdfQueue = new WeakMap<object, Promise<unknown>>();
+
+/**
+ * Runs `build` after any other one queued under `key` (a business's database) has finished: a
+ * proposal PDF holds its images in memory twice while it's built, so share-link requests build one
+ * at a time instead of all at once.
+ */
+export function oneProposalPdfAtATime<T>(key: object, build: () => Promise<T>): Promise<T> {
+  const before = proposalPdfQueue.get(key) ?? Promise.resolve();
+  const run = before.then(build, build);
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  proposalPdfQueue.set(key, settled);
+  void settled.then(() => {
+    if (proposalPdfQueue.get(key) === settled) proposalPdfQueue.delete(key);
+  });
+  return run;
 }

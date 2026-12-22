@@ -8,7 +8,11 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import { estimates, expenses, fileLinks, files } from "../../db/schema";
 import { eq } from "drizzle-orm";
 import { createTeamMemberRecord } from "../services/auth-service";
-import { loadProposalImages, readProposalImage } from "../services/proposal-images";
+import {
+  loadProposalImages,
+  MAX_PROPOSAL_PDF_IMAGE_BYTES,
+  readProposalImage,
+} from "../services/proposal-images";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 
 let t: ReturnType<typeof createTestApp>;
@@ -170,5 +174,72 @@ describe("the share page and PDF", () => {
       `https://books.example.com/api/public/estimates/${share.json.token}/images/${encodeURIComponent(RECEIPT)}`,
     );
     expect(img.status).toBe(404);
+  });
+});
+
+describe("the share-link PDF's work", () => {
+  /** An estimate showing `count` linked images, each `claimedBytes` by its stored size. */
+  async function proposalWithImages(count: number, claimedBytes: number) {
+    const { owner } = await setup();
+    t.setCookie(owner);
+    const ids = Array.from({ length: count }, (_, i) => `photo-${i}`);
+    for (const id of ids) {
+      await t.storage.put(`uploads/${id}`, PNG, "image/png");
+      t.db
+        .insert(files)
+        .values({
+          sourceId: id,
+          originalFilename: `${id}.png`,
+          localPath: `uploads/${id}`,
+          mediaType: "image/png",
+          byteLength: claimedBytes,
+          storageStatus: "stored",
+          rawJson: {},
+        })
+        .run();
+    }
+    const created = await t.request("POST", "/api/resources/estimates", {
+      documentType: "proposal",
+      rich_proposal: true,
+      proposalSections: section(ids.map((id) => `<img data-file-id="${id}" alt="">`).join("")),
+      lines: [{ name: "Website", qty: 1, unitCost: 1 }],
+    });
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const id = created.json.data.sourceId as string;
+    const share = await t.request("GET", `/api/estimates/${id}/share-link`);
+    t.setCookie("");
+    return { id, token: share.json.token as string, ids };
+  }
+
+  it("reads no more image bytes than its limit, all images together", async () => {
+    const { id } = await proposalWithImages(5, MAX_PROPOSAL_PDF_IMAGE_BYTES / 2 - 1);
+    const reads: string[] = [];
+    const get = t.storage.get.bind(t.storage);
+    t.storage.get = async (key) => {
+      reads.push(key);
+      return get(key);
+    };
+    await loadProposalImages(t.db, t.storage, id);
+    expect(reads).toEqual(["uploads/photo-0", "uploads/photo-1"]);
+  });
+
+  it("builds one share-link PDF at a time", async () => {
+    const { token } = await proposalWithImages(2, 100);
+    let reading = 0;
+    let most = 0;
+    const get = t.storage.get.bind(t.storage);
+    t.storage.get = async (key) => {
+      most = Math.max(most, ++reading);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      reading--;
+      return get(key);
+    };
+    const pdf = () =>
+      t.app.request(`https://books.example.com/api/public/estimates/${token}/pdf`, {
+        headers: { "CF-Connecting-IP": "10.9.9.9" },
+      });
+    const results = await Promise.all([pdf(), pdf(), pdf()]);
+    for (const res of results) expect(res.status).toBe(200);
+    expect(most).toBe(1);
   });
 });

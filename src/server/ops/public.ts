@@ -83,6 +83,7 @@ import { clientDocumentLocale } from "../document-locale";
 import { loadDocumentLogo } from "../services/document-assets";
 import {
   loadProposalImages,
+  oneProposalPdfAtATime,
   readProposalImage,
   storedProposalSections,
 } from "../services/proposal-images";
@@ -1297,13 +1298,13 @@ export const estimatePdf = defineOp({
     publicRateLimit(ctx, "pdf", 30);
     const est = findEstimateByToken(ctx, token);
     if (!est) throw new OpError(404, "Estimate not found");
-    const options = {
-      logo: await loadDocumentLogo(ctx.db, ctx.storage),
-      proposalImages: await loadProposalImages(ctx.db, ctx.storage, est.sourceId),
-    };
-    const bytes = await pdfWithFonts(() =>
-      generateEstimatePdfBuffer(ctx.db, est.sourceId, options),
-    );
+    const bytes = await oneProposalPdfAtATime(ctx.sqlite, async () => {
+      const options = {
+        logo: await loadDocumentLogo(ctx.db, ctx.storage),
+        proposalImages: await loadProposalImages(ctx.db, ctx.storage, est.sourceId),
+      };
+      return pdfWithFonts(() => generateEstimatePdfBuffer(ctx.db, est.sourceId, options));
+    });
     if (!bytes) throw new OpError(404, "Estimate not found");
     return {
       bytes: new Uint8Array(bytes),
