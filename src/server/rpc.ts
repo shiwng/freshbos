@@ -529,9 +529,9 @@ export function apiHandlers(handlers: Partial<Record<Method, Handler>>) {
         return finalize(errorResponse(403, "Cross-origin request blocked"), request, policy);
       try {
         // Errors reported from this request carry the route pattern, never the full URL.
-        tagErrors({
+        tagErrors(() => ({
           route: `${request.method} ${routePattern(new URL(request.url).pathname, ctx.params)}`,
-        });
+        }));
         return finalize(await handler(ctx), request, policy);
       } catch (err) {
         if (err instanceof ApiError || err instanceof BodyTooLargeError)

@@ -758,7 +758,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     if (recovery) return recoveryOpResult(recovery);
     const misrouted = await this.checkRoute(meta.doName);
     if (misrouted) return misrouted;
-    tagErrors({ op, route: `${meta.method} ${routeOf(meta.url)}` });
+    // Lazy: the route is built (and its URL scrubbed) only when error tracking is on.
+    tagErrors(() => ({ op, route: `${meta.method} ${routeOf(meta.url)}` }));
     const result = await executeOp(
       {
         services: this.services,

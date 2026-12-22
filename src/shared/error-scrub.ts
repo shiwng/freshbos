@@ -8,7 +8,12 @@
 /** Request headers that are kept. Every other header (cookies, auth, IP, referer…) is dropped. */
 export const SAFE_HEADERS = ["accept", "content-type", "content-length", "cf-ray"];
 
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/**
+ * Bounded quantifiers: with `+` a long run of letters and no "@" makes the engine scan to the end
+ * from every start position (quadratic). These bounds keep each attempt short; they're the limits
+ * of a real address (64-character local part, 255-character domain).
+ */
+const EMAIL = /[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}/g;
 const CURRENCY_CODES =
   "USD|CAD|EUR|GBP|AUD|NZD|JPY|CHF|INR|MXN|BRL|ZAR|SEK|NOK|DKK|SGD|HKD|CNY|PLN|CZK|ILS|AED";
 /** Money: a currency symbol or code with a number ("$1,200", "CAD 45.5"), or any number with cents. */
@@ -47,8 +52,12 @@ export function scrubUrl(url: string): string {
   return origin + path;
 }
 
+/** Path segments longer than this are never route words: they're replaced without being scanned. */
+const MAX_ROUTE_SEGMENT = 64;
+
 function looksLikeId(segment: string): boolean {
   if (!segment) return false;
+  if (segment.length > MAX_ROUTE_SEGMENT) return true;
   if (/^\d+$/.test(segment)) return true;
   if (segment.includes("@")) return true;
   // Long tokens, uuids and hashes: with digits, or long mixed-case runs. Not route words like

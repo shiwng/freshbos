@@ -58,6 +58,12 @@ describe("without SENTRY_DSN", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("doesn't build lazy tags (no URL scrubbing) while error tracking is off", () => {
+    const build = vi.fn(() => ({ route: "GET /api/x" }));
+    tagErrors(build);
+    expect(build).not.toHaveBeenCalled();
+  });
+
   it("leaves HTML pages without the browser config", async () => {
     const page = new Response("<html><head></head></html>", {
       headers: { "content-type": "text/html" },

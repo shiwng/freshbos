@@ -161,6 +161,21 @@ describe("scrubText and scrubUrl", () => {
     expect(scrubUrl("/portal/AbCdEfGhIjKlMnOpQrStUvWxYz")).toBe("/portal/:id");
     expect(scrubUrl("/portal/3f2b8c1e-1d2a-4b5c-9e8f-0a1b2c3d4e5f?x=1")).toBe("/portal/:id");
   });
+
+  it("replaces an overlong path segment without scanning it", () => {
+    expect(scrubUrl(`/api/${"a".repeat(16_000)}`)).toBe("/api/:id");
+  });
+
+  it("scrubs long text without an @ in linear time", () => {
+    // An unbounded email pattern scans to the end from every start: seconds for this input.
+    const text = "a".repeat(50_000);
+    const started = performance.now();
+    expect(scrubText(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(scrubText(`write to jane@example.com, ${"b".repeat(200)}`)).toBe(
+      `write to [email], ${"b".repeat(200)}`,
+    );
+  });
 });
 
 describe("scrubBreadcrumb", () => {
