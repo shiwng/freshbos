@@ -1158,3 +1158,138 @@ describe("OIDC hardening", () => {
     expect(freshSet.status, JSON.stringify(freshSet.json)).toBe(200);
   });
 });
+
+describe("OIDC automatic provisioning limits", () => {
+  async function provisioningApp(issuer: string, onTestFinished: (fn: () => void) => void) {
+    const key = await createMockKey("ES256", "ec-limits");
+    const idp: MockIdpState = { issuer, keys: [key] };
+    const app = await setupOwnerApp(idp);
+    onTestFinished(() => app.close());
+    const now = Math.floor(Date.now() / 1000);
+    const login = async (claims: Record<string, unknown>) => {
+      app.setCookie("");
+      const startRes = await app.app.request("https://books.example.com/api/auth/oidc/start");
+      const u = new URL(startRes.headers.get("location")!);
+      const state = u.searchParams.get("state")!;
+      const nonce = u.searchParams.get("nonce")!;
+      const stateCookie = extractCookie(startRes.headers, "freshbos_oidc_state");
+      idp.nextIdToken = () =>
+        signJwt(key, { iss: issuer, aud: CLIENT_ID, exp: now + 300, nonce, ...claims });
+      return app.app.request(
+        `https://books.example.com/api/auth/oidc/callback?code=c9&state=${encodeURIComponent(state)}`,
+        { headers: { Cookie: stateCookie } },
+      );
+    };
+    return { app, login };
+  }
+
+  it("gives a provisioned member the team's Default Client Access", async ({ onTestFinished }) => {
+    const { app, login } = await provisioningApp(ISSUER, onTestFinished);
+    const ownerCookie = app.getCookie();
+    expect((await configureOidc(app, { autoProvision: true, defaultRole: "manager" })).status).toBe(
+      200,
+    );
+    const team = await app.request("PUT", "/api/settings/team", {
+      defaultClientAccess: { mode: "specific", clientIds: ["c-acme"] },
+    });
+    expect(team.status, JSON.stringify(team.json)).toBe(200);
+    const res = await login({
+      sub: "new-manager-1",
+      email: "pat@example.com",
+      email_verified: true,
+      name: "Pat Example",
+    });
+    expect(extractCookie(res.headers, "freshbos_session")).toMatch(/^freshbos_session=/);
+    app.setCookie(ownerCookie);
+    const row = app.sqlite
+      .prepare("SELECT raw_json FROM users WHERE email = ?")
+      .get("pat@example.com") as { raw_json: string };
+    expect(JSON.parse(row.raw_json).clientAccess).toEqual({
+      mode: "specific",
+      clientIds: ["c-acme"],
+    });
+  });
+
+  it("doesn't bring back a deleted member, whatever email the provider now gives", async ({
+    onTestFinished,
+  }) => {
+    const { app, login } = await provisioningApp(ISSUER, onTestFinished);
+    const ownerCookie = app.getCookie();
+    expect((await configureOidc(app, { autoProvision: true })).status).toBe(200);
+    const first = await login({
+      sub: "leaver-7",
+      email: "leaver@example.com",
+      email_verified: true,
+      name: "Lee Leaver",
+    });
+    expect(extractCookie(first.headers, "freshbos_session")).toMatch(/^freshbos_session=/);
+    app.setCookie(ownerCookie);
+    const member = (await app.request("GET", "/api/team-members")).json.data.find(
+      (m: { email: string }) => m.email === "leaver@example.com",
+    );
+    expect(member).toBeTruthy();
+    expect(
+      (
+        await app.request("DELETE", `/api/team-members/${member.sourceId}`, {
+          password: TEST_OWNER.password,
+        })
+      ).status,
+    ).toBe(200);
+    // Same provider identity, another email: refused.
+    const back = await login({
+      sub: "leaver-7",
+      email: "leaver.new@example.com",
+      email_verified: true,
+      name: "Lee Leaver",
+    });
+    expect(oidcError(back)).toMatch(/removed/i);
+    expect(extractCookie(back.headers, "freshbos_session")).toBe("");
+    // Same email, a new provider identity: refused too.
+    const again = await login({
+      sub: "leaver-8",
+      email: "leaver@example.com",
+      email_verified: true,
+      name: "Lee Leaver",
+    });
+    expect(extractCookie(again.headers, "freshbos_session")).toBe("");
+  });
+
+  it("lets in only the allowed email domains, and needs them for a shared issuer like Google", async ({
+    onTestFinished,
+  }) => {
+    const google = "https://accounts.google.com";
+    const { app, login } = await provisioningApp(google, onTestFinished);
+    const refused = await configureOidc(app, { issuerUrl: google, autoProvision: true });
+    expect(refused.status).toBe(400);
+    expect(refused.json.error).toMatch(/allowed email domain/i);
+    const saved = await configureOidc(app, {
+      issuerUrl: google,
+      autoProvision: true,
+      allowedDomains: ["@Example.com"],
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    expect(saved.json.data.allowedDomains).toEqual(["example.com"]);
+    // Another domain: refused.
+    const outsider = await login({
+      sub: "g-1",
+      email: "someone@elsewhere.example.org",
+      email_verified: true,
+      hd: "elsewhere.example.org",
+    });
+    expect(oidcError(outsider)).toMatch(/domain/i);
+    // The allowed domain on the email, but not a Workspace account of it (no `hd`): refused.
+    const personal = await login({ sub: "g-2", email: "pat@example.com", email_verified: true });
+    expect(oidcError(personal)).toMatch(/domain/i);
+    expect(extractCookie(personal.headers, "freshbos_session")).toBe("");
+    // A Workspace account of the allowed domain: provisioned.
+    const member = await login({
+      sub: "g-3",
+      email: "lee@example.com",
+      email_verified: true,
+      hd: "example.com",
+      name: "Lee Example",
+    });
+    expect(oidcError(member)).toBe("");
+    expect(extractCookie(member.headers, "freshbos_session")).toMatch(/^freshbos_session=/);
+  });
+});

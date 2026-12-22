@@ -8,12 +8,14 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { memberships, users } from "../../db/schema";
 import { APP_NAME } from "../../shared/app-info";
+import { defaultClientAccess } from "../../shared/client-access";
 import { runAfterResponse } from "../app-context";
 import { isOidcDefaultRole } from "../auth/oidc";
 import { originOf } from "../auth/mcp-http";
 import { nonPrimaryBusinessId } from "../business-context";
 import { rateLimitIp } from "../client-ip";
 import { accountMailRoute, sendAccountEmail } from "../services/account-mail";
+import { readSettings } from "../settings-store";
 import {
   createTeamMemberRecord,
   getTeamMemberByUserId,
@@ -76,6 +78,8 @@ export const OidcSaveInput = FreshAuthInput.extend({
   autoProvision: z.boolean().default(false),
   defaultRole: z.string().trim().max(32).default("employee"),
   defaultBusinessId: z.string().trim().max(64).optional(),
+  /** Email domains automatic provisioning lets in (required for Google and other shared issuers). */
+  allowedDomains: z.union([z.array(z.string().max(253)).max(50), z.string().max(4000)]).optional(),
 });
 
 export const OidcTestInput = z.object({
@@ -154,6 +158,7 @@ export const saveConfig = defineOp({
       autoProvision: input.autoProvision,
       defaultRole: input.defaultRole,
       defaultBusinessId: input.defaultBusinessId,
+      allowedDomains: input.allowedDomains,
       ownOrigin: origin,
       allowLocalhost: oidcAllowLocalhost(ctx.env),
     });
@@ -166,6 +171,7 @@ export const saveConfig = defineOp({
       autoProvision: saved.config.autoProvision,
       defaultRole: saved.config.defaultRole,
       defaultBusinessId: saved.config.defaultBusinessId,
+      allowedDomains: saved.config.allowedDomains,
     });
     return {
       ok: true as const,
@@ -333,6 +339,8 @@ export const finalize = defineOp({
         firstName: payload.firstName,
         lastName: payload.lastName,
         role: payload.role,
+        // The team's Default Client Access, as for anyone invited without one.
+        clientAccess: defaultClientAccess(readSettings(ctx.db)),
       },
       { status: "Active", allowOwner: false },
     );

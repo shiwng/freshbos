@@ -20,6 +20,63 @@ export function isOidcDefaultRole(value: unknown): value is OidcDefaultRole {
   return typeof value === "string" && (OIDC_NON_OWNER_ROLES as readonly string[]).includes(value);
 }
 
+/**
+ * Issuers anyone can get an account from (Google, Microsoft's multi-tenant endpoints, Apple,
+ * GitLab.com): automatic provisioning with one of them must name the email domains it lets in, or
+ * any account there would become a member.
+ */
+const SHARED_ISSUERS = new Set([
+  "https://accounts.google.com",
+  "https://appleid.apple.com",
+  "https://gitlab.com",
+  "https://login.microsoftonline.com/common/v2.0",
+  "https://login.microsoftonline.com/organizations/v2.0",
+  "https://login.microsoftonline.com/consumers/v2.0",
+  "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0",
+]);
+
+export function isSharedOidcIssuer(issuer: string): boolean {
+  return SHARED_ISSUERS.has(stripTrailingSlash(issuer.trim()).toLowerCase());
+}
+
+/** Google's issuer, whose ID tokens carry `hd` (the Workspace domain) for Workspace accounts. */
+export function isGoogleIssuer(issuer: string): boolean {
+  return stripTrailingSlash(issuer.trim()).toLowerCase() === "https://accounts.google.com";
+}
+
+const MAX_ALLOWED_DOMAINS = 20;
+const DOMAIN = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/**
+ * Allowed email domains for automatic provisioning, from a list or a comma/space-separated string:
+ * lowercased, without a leading `@`, deduplicated. Returns an error for anything that isn't a domain.
+ */
+export function normalizeAllowedDomains(
+  input: unknown,
+): { ok: true; domains: string[] } | { ok: false; error: string } {
+  const parts = (Array.isArray(input) ? input.map(String) : String(input ?? "").split(/[\s,;]+/))
+    .map((d) => d.trim().toLowerCase().replace(/^@/, ""))
+    .filter(Boolean);
+  const domains = [...new Set(parts)];
+  if (domains.length > MAX_ALLOWED_DOMAINS)
+    return { ok: false, error: `List at most ${MAX_ALLOWED_DOMAINS} allowed email domains.` };
+  const bad = domains.find((d) => !DOMAIN.test(d));
+  if (bad) return { ok: false, error: `"${bad.slice(0, 80)}" isn't an email domain.` };
+  return { ok: true, domains };
+}
+
+/** Whether `email`'s domain is exactly one of `domains`. */
+export function emailDomainAllowed(email: string, domains: readonly string[]): boolean {
+  const at = email.lastIndexOf("@");
+  if (at < 0) return false;
+  return domains.includes(
+    email
+      .slice(at + 1)
+      .trim()
+      .toLowerCase(),
+  );
+}
+
 export type OidcFetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
 export type OidcNetOpts = {
@@ -47,6 +104,8 @@ export type VerifiedIdToken = {
   name: string | null;
   givenName: string | null;
   familyName: string | null;
+  /** Google's `hd` claim: the Google Workspace domain of the account, absent for personal accounts. */
+  hostedDomain?: string | null;
 };
 
 const OIDC_FETCH_TIMEOUT_MS = 8_000;
@@ -558,6 +617,8 @@ export async function verifyIdToken(
     iss: stripTrailingSlash(iss),
     sub,
     ...extractProfileClaims(payload),
+    hostedDomain:
+      typeof payload.hd === "string" && payload.hd.trim() ? payload.hd.trim().toLowerCase() : null,
   };
 }
 

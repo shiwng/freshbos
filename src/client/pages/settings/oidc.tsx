@@ -23,6 +23,7 @@ type OidcSettingsData = {
   autoProvision: boolean;
   defaultRole: "employee" | "contractor" | "accountant" | "manager" | "admin";
   defaultBusinessId: string;
+  allowedDomains: string[];
   callbackUrl: string;
   twoFactorRequired: boolean;
   businesses: Array<{ id: string; name: string; primary: boolean }>;
@@ -56,6 +57,7 @@ export function OidcSettingsSection() {
   const [autoProvision, setAutoProvision] = useState(false);
   const [defaultRole, setDefaultRole] = useState("employee");
   const [defaultBusinessId, setDefaultBusinessId] = useState("");
+  const [allowedDomains, setAllowedDomains] = useState("");
   const [copied, setCopied] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -76,6 +78,7 @@ export function OidcSettingsSection() {
     setAutoProvision(data.autoProvision);
     setDefaultRole(data.defaultRole || "employee");
     setDefaultBusinessId(data.defaultBusinessId || data.businesses[0]?.id || "");
+    setAllowedDomains((data.allowedDomains ?? []).join(", "));
     setNeedsCode(Boolean(data.twoFactorRequired));
   }, [data]);
 
@@ -150,6 +153,7 @@ export function OidcSettingsSection() {
         autoProvision,
         defaultRole,
         defaultBusinessId: defaultBusinessId || undefined,
+        allowedDomains,
         password,
         ...(needsCode && code.trim() ? { code: code.trim() } : {}),
       });
@@ -348,6 +352,20 @@ export function OidcSettingsSection() {
               gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
             }}
           >
+            <Field label="Allowed email domains">
+              <input
+                className="input"
+                aria-label="Allowed email domains"
+                placeholder="example.com"
+                value={allowedDomains}
+                onChange={(e) => setAllowedDomains(e.target.value)}
+              />
+              <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                Only addresses in these domains are provisioned (comma-separated). Required for
+                Google, Microsoft and other providers anyone can sign up with.
+              </div>
+            </Field>
+
             <Field label="Default Role for new members">
               <select
                 className="input"

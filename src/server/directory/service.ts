@@ -30,6 +30,10 @@ import {
   generatePkceS256,
   isOidcDefaultRole,
   normalizeIssuerUrl,
+  emailDomainAllowed,
+  isGoogleIssuer,
+  isSharedOidcIssuer,
+  normalizeAllowedDomains,
   splitOidcName,
   verifyIdToken,
 } from "../auth/oidc";
@@ -828,7 +832,9 @@ export class DirectoryService {
    * The member left the business (deleted from its team): the membership goes, and with no other
    * membership left, the person's sign-in data goes too (sessions, password, two-factor, apps).
    */
-  removeMember(businessId: string, userId: string): void {
+  removeMember(businessId: string, userId: string, opts: { deleted?: boolean } = {}): void {
+    // Deleted from the team: SSO's automatic provisioning won't add them back to this business.
+    if (opts.deleted) this.rememberRemovedForSso(businessId, userId);
     this.disconnectAllApps(businessId, userId);
     this.sqlite
       .prepare("DELETE FROM business_memberships WHERE user_id = ? AND business_id = ?")
@@ -849,6 +855,22 @@ export class DirectoryService {
     this.sqlite.prepare("UPDATE oauth_client SET user_id = NULL WHERE user_id = ?").run(userId);
     this.sqlite.prepare("DELETE FROM oidc_links WHERE user_id = ?").run(userId);
     this.sqlite.prepare("DELETE FROM auth_user WHERE id = ?").run(userId);
+  }
+
+  private rememberRemovedForSso(businessId: string, userId: string): void {
+    const now = nowIso();
+    const insert = this.sqlite.prepare(
+      "INSERT INTO oidc_removed (business_id, issuer, subject, email, removed_at) VALUES (?, ?, ?, ?, ?)",
+    );
+    const links = this.sqlite
+      .prepare("SELECT issuer, subject, email FROM oidc_links WHERE user_id = ?")
+      .all(userId) as Array<{ issuer: string; subject: string; email: string }>;
+    for (const link of links)
+      insert.run(businessId, link.issuer, link.subject, link.email.trim().toLowerCase(), now);
+    const login = this.sqlite.prepare("SELECT email FROM auth_user WHERE id = ?").get(userId) as
+      | { email: string }
+      | undefined;
+    if (login?.email) insert.run(businessId, "", "", login.email.trim().toLowerCase(), now);
   }
 
   /**
@@ -2253,6 +2275,7 @@ export class DirectoryService {
         auto_provision: number;
         default_role: string;
         default_business_id: string;
+        allowed_domains?: string;
         updated_at: string;
       }
     | undefined {
@@ -2266,6 +2289,7 @@ export class DirectoryService {
           auto_provision: number;
           default_role: string;
           default_business_id: string;
+          allowed_domains?: string;
           updated_at: string;
         }
       | undefined;
@@ -2281,6 +2305,7 @@ export class DirectoryService {
     autoProvision: boolean;
     defaultRole: OidcDefaultRole;
     defaultBusinessId: string;
+    allowedDomains: string[];
     updatedAt: string | null;
     businesses: Array<{ id: string; name: string; primary: boolean }>;
   } {
@@ -2302,6 +2327,7 @@ export class DirectoryService {
       autoProvision: Boolean(row?.auto_provision),
       defaultRole,
       defaultBusinessId,
+      allowedDomains: allowedDomainsOf(row?.allowed_domains),
       updatedAt: row?.updated_at ?? null,
       businesses,
     };
@@ -2327,6 +2353,8 @@ export class DirectoryService {
     autoProvision: boolean;
     defaultRole: string;
     defaultBusinessId?: string;
+    /** Email domains automatic provisioning lets in; undefined keeps the saved list. */
+    allowedDomains?: string[] | string;
     ownOrigin?: string;
     allowLocalhost?: boolean;
   }):
@@ -2363,6 +2391,20 @@ export class DirectoryService {
     const defaultBusinessId = wantedBusiness || primaryId;
 
     const existing = this.rawOidcRow();
+    let allowedDomains = allowedDomainsOf(existing?.allowed_domains);
+    if (input.allowedDomains !== undefined) {
+      const domains = normalizeAllowedDomains(input.allowedDomains);
+      if (!domains.ok) return { ok: false, error: domains.error };
+      allowedDomains = domains.domains;
+    }
+    // Anyone can get an account from a shared issuer (Google, Microsoft, Apple…): provisioning from
+    // one lets in only the organization's own domains.
+    if (input.autoProvision && issuerUrl && isSharedOidcIssuer(issuerUrl) && !allowedDomains.length)
+      return {
+        ok: false,
+        error:
+          "Automatic provisioning with this provider needs at least one allowed email domain (your organization's), or anyone with an account there could join.",
+      };
     let storedSecret: string;
     if (input.clientSecret === null) {
       storedSecret = "";
@@ -2376,8 +2418,8 @@ export class DirectoryService {
       .prepare(
         `INSERT INTO oidc_config (
            id, enabled, provider_name, issuer_url, client_id, client_secret,
-           auto_provision, default_role, default_business_id, updated_at
-         ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           auto_provision, default_role, default_business_id, allowed_domains, updated_at
+         ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            enabled = excluded.enabled,
            provider_name = excluded.provider_name,
@@ -2387,6 +2429,7 @@ export class DirectoryService {
            auto_provision = excluded.auto_provision,
            default_role = excluded.default_role,
            default_business_id = excluded.default_business_id,
+           allowed_domains = excluded.allowed_domains,
            updated_at = excluded.updated_at`,
       )
       .run(
@@ -2398,6 +2441,7 @@ export class DirectoryService {
         input.autoProvision ? 1 : 0,
         input.defaultRole,
         defaultBusinessId,
+        allowedDomains.join(","),
         nowIso(),
       );
     return { ok: true, config: this.getOidcConfig() };
@@ -2717,6 +2761,25 @@ export class DirectoryService {
         "Your identity provider didn't confirm your email address (email_verified), so a Freshbos account can't be created for it. Ask the account owner to invite you instead.",
       );
     }
+    // Only the organization's own domains, when the owner named them (required for a shared issuer).
+    const allowedDomains = allowedDomainsOf(config.allowed_domains);
+    if (isSharedOidcIssuer(verified.iss) && !allowedDomains.length) {
+      return fail(
+        "Automatic provisioning needs an allowed email domain for this provider. Ask the account owner to invite you instead.",
+      );
+    }
+    if (allowedDomains.length) {
+      const domainOk = emailDomainAllowed(email, allowedDomains);
+      // Google says which Workspace an account belongs to (`hd`); a personal account has none.
+      const hostedOk =
+        !isGoogleIssuer(verified.iss) ||
+        (verified.hostedDomain ? allowedDomains.includes(verified.hostedDomain) : false);
+      if (!domainOk || !hostedOk) {
+        return fail(
+          "Your email address isn't in a domain this account lets in. Ask the account owner to invite you instead.",
+        );
+      }
+    }
     // CRITICAL: Never silently hijack or sign into an existing Freshbos account by email!
     if (this.findUserByEmail(email)) {
       return fail(
@@ -2734,6 +2797,13 @@ export class DirectoryService {
     if (!targetBiz) return fail("No active business is configured for provisioning.");
     const resolved = this.resolveBusiness(targetBiz.id);
     if (!resolved) return fail("No active business is configured for provisioning.");
+    // Someone deleted from that business isn't let back in by SSO, whichever email the provider
+    // now gives: by their provider identity, or their sign-in email.
+    if (this.removedFromBusinessForSso(targetBiz.id, verified.iss, verified.sub, email)) {
+      return fail(
+        "This account was removed from the business. Ask the account owner to invite you instead.",
+      );
+    }
 
     const split = splitOidcName({ givenName, familyName, name, email });
     const finalizeToken = this.storeOidcFinalize({
@@ -2753,6 +2823,24 @@ export class DirectoryService {
       isPrimary: resolved.doName === "primary",
       finalizeToken,
     };
+  }
+
+  /** Whether a member deleted from `businessId` had this provider identity or sign-in email. */
+  private removedFromBusinessForSso(
+    businessId: string,
+    issuer: string,
+    subject: string,
+    email: string,
+  ): boolean {
+    return Boolean(
+      this.sqlite
+        .prepare(
+          `SELECT 1 AS x FROM oidc_removed WHERE business_id = ?
+             AND ((issuer = ? AND subject = ? AND subject != '') OR (email = ? AND email != ''))
+           LIMIT 1`,
+        )
+        .get(businessId, issuer, subject, email.trim().toLowerCase()),
+    );
   }
 
   private storeOidcFinalize(payload: OidcFinalizePayload): string {
@@ -3027,4 +3115,12 @@ export function localDirectoryClient(service: DirectoryService): DirectoryClient
 function retryAfterOf(response: Response): number {
   const seconds = Number(response.headers.get("x-retry-after"));
   return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60;
+}
+
+/** The saved allowed email domains (comma-separated) as a list. */
+function allowedDomainsOf(stored: string | null | undefined): string[] {
+  return String(stored ?? "")
+    .split(",")
+    .map((d) => d.trim())
+    .filter(Boolean);
 }

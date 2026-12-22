@@ -892,7 +892,7 @@ async function deleteMember(ctx: OpContext, sourceId: string): Promise<TeamMembe
   const denied = authorizeTeamMemberChange(ctx.db, auth.member, member, {}, "delete");
   if (denied) throw new OpError(403, denied);
   const deleted = asBadRequest(() => deleteTeamMemberRecord(ctx.db, member.userSourceId));
-  await ctx.services.identity.removeMember(deleted.userSourceId);
+  await ctx.services.identity.removeMember(deleted.userSourceId, { deleted: true });
   deleteUserSubscriptions(ctx.db, deleted.userSourceId);
   stopMemberRecurringExpenses(ctx, deleted);
   ctx.services.recordEvent("team_members.delete", "team-api", {

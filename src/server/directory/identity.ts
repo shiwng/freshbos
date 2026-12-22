@@ -429,8 +429,8 @@ export function createIdentity(deps: Deps) {
     async accountMailFacts(userId: string) {
       return dir.accountMailFacts(await businessId(), userId);
     },
-    async removeMember(userId: string) {
-      return dir.removeMember(await businessId(), userId);
+    async removeMember(userId: string, opts?: { deleted?: boolean }) {
+      return dir.removeMember(await businessId(), userId, opts);
     },
     verifyTwoFactorCode: (request: RequestInfo, code: string) =>
       dir.verifyTwoFactorCode(request, code),

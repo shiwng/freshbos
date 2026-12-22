@@ -422,6 +422,24 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       )`,
     ],
   },
+  {
+    id: 12,
+    name: "SSO provisioning: allowed email domains, and members deleted from a business",
+    sql: [
+      `ALTER TABLE oidc_config ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT ''`,
+      // A member deleted from a business isn't provisioned there again by SSO: by their provider
+      // identity (issuer, subject) or their sign-in email. An owner can still invite them.
+      `CREATE TABLE IF NOT EXISTS oidc_removed (
+        business_id TEXT NOT NULL,
+        issuer TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL DEFAULT '',
+        removed_at TEXT NOT NULL
+      )`,
+      `CREATE INDEX IF NOT EXISTS oidc_removed_identity_idx ON oidc_removed (business_id, issuer, subject)`,
+      `CREATE INDEX IF NOT EXISTS oidc_removed_email_idx ON oidc_removed (business_id, email)`,
+    ],
+  },
 ];
 
 /**

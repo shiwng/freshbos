@@ -43,12 +43,13 @@ By default, **Automatic user provisioning** is **off**: unknown OIDC accounts ar
 
 When you turn **Automatic user provisioning** on:
 
-- On first sign-in from an unknown `(issuer, sub)`, Freshbos creates an active team member in your chosen **Default Business** with your chosen **Default Role**.
+- On first sign-in from an unknown `(issuer, sub)`, Freshbos creates an active team member in your chosen **Default Business** with your chosen **Default Role** and the business's **Default Client Access** (Settings → Team), as for anyone invited without one.
+- **Allowed email domains:** list your organization's domains (for example `example.com`) and only addresses in them are provisioned. This is **required** for providers anyone can sign up with: Google (`https://accounts.google.com`), Microsoft's multi-tenant endpoints (`common`, `organizations`, `consumers`), Apple and GitLab.com. Without it, any account there would become a member. With Google, the account must also belong to your Google Workspace domain (the `hd` claim), so a personal Gmail account that uses your domain's address isn't let in.
 - **Non-owner roles only:** the default role can be `Employee`, `Contractor`, `Accountant`, `Manager`, or `Admin`. Freshbos strictly refuses to auto-provision the `Owner` role.
 - **No silent account takeover:** if a Freshbos account with the same email already exists (such as the owner account), Freshbos refuses to auto-provision or sign into it automatically. That person must sign in with their password and explicitly link their OIDC identity in **My Account**.
 - **Confirmed email only:** the identity provider must mark the email as confirmed (`email_verified: true` in the ID token or UserInfo). Providers that don't send `email_verified` can't auto-provision; invite those people instead and let them link in My Account.
 - Auto-provisioned accounts have no local password until they set one in My Account (which requires a recent SSO sign-in within 10 minutes, or a password reset link from **Forgot password?** on `/login`).
-- Suspended, archived, or deleted team members are refused on OIDC sign-in.
+- Suspended, archived, or deleted team members are refused on OIDC sign-in. A member deleted from a business isn't provisioned there again, by their provider identity or their sign-in email, even if the provider now gives a different email. To bring them back, invite them.
 
 ## Two-factor authentication
 
