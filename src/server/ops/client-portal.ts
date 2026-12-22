@@ -493,8 +493,22 @@ function sessionPayload(
   ctx: OpContext,
   who: { client: ClientRow; role: PortalRole; access: PortalAccess; email: string } | null,
 ) {
-  if (!who)
-    return { ok: true as const, authenticated: false as const, business: publicBusiness(ctx) };
+  if (!who) {
+    // Anyone can ask, with no token: only what the sign-in page shows, never the business's
+    // address, phone, email or tax numbers.
+    const b = publicBusiness(ctx);
+    return {
+      ok: true as const,
+      authenticated: false as const,
+      business: {
+        name: b.name,
+        logoUrl: b.logoUrl,
+        accentColor: b.accentColor,
+        locale: b.locale,
+        dateFormat: b.dateFormat,
+      },
+    };
+  }
   return {
     ok: true as const,
     authenticated: true as const,

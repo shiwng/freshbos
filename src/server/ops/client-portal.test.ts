@@ -4,6 +4,7 @@ import * as schema from "../../db/schema";
 import { getOrCreatePublicToken } from "../services/auth-store";
 import { CLIENT_PORTAL_COOKIE_NAME } from "../services/client-portal-store";
 import { configureEmailBinding } from "../services/email-service";
+import { writeSettingsSection } from "../settings-store";
 import { TEST_OWNER } from "../test-utils";
 import { GENERIC_LINK_MESSAGE } from "./client-portal";
 import { nextIp, setup } from "./client-portal-test-setup";
@@ -205,6 +206,33 @@ describe("client portal sign-in", () => {
       last = (await b.call("POST", "/api/portal/verify", { token: "y".repeat(43) })).status;
     }
     expect(last).toBe(429);
+  });
+});
+
+describe("the signed-out portal page", () => {
+  it("gets the business's name and look, not its address, phone, email or tax numbers", async () => {
+    const { t, browser, signIn } = await setup();
+    writeSettingsSection(t.db, "business", {
+      name: "Acme Books",
+      email: "owner@acme.example.com",
+      businessPhone: "555-0100",
+      address1: "1 Main St",
+      city: "Springfield",
+      postalCode: "12345",
+    });
+    writeSettingsSection(t.db, "finance", { taxNumber: "TAX-123" });
+    const anon = await browser().call("GET", "/api/portal/session");
+    expect(anon.json.authenticated).toBe(false);
+    expect(Object.keys(anon.json.business).sort()).toEqual(
+      ["accentColor", "dateFormat", "locale", "logoUrl", "name"].sort(),
+    );
+    expect(anon.json.business.name).toBe("Acme Books");
+    expect(JSON.stringify(anon.json)).not.toMatch(/555-0100|1 Main St|owner@acme|TAX-123/);
+    // A signed-in client still gets the business's details, as on their documents.
+    const holder = await signIn("ap@acme.example.com");
+    const own = await holder.call("GET", "/api/portal/session");
+    expect(own.json.authenticated).toBe(true);
+    expect(own.json.business).toMatchObject({ name: "Acme Books", phone: "555-0100" });
   });
 });
 
