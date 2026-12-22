@@ -2,7 +2,7 @@
 import { quoteWording, usesQuotes } from "../../shared/document-i18n";
 import { formatBusinessDate } from "../../shared/field-date-format";
 import { statementPeriodProblem } from "../../shared/client-statement";
-import { and, desc, eq, gte, lt, notLike } from "drizzle-orm";
+import { and, desc, eq, gte, lt, notInArray, notLike } from "drizzle-orm";
 import { AUTOMATIC_AUDIT_PREFIX } from "../audit/record-changes";
 import { z } from "zod";
 import {
@@ -392,6 +392,12 @@ const QUIET_EVENTS = new Set([
   "paypal.order_reconciled",
 ]);
 
+/**
+ * Events left out of the bell's query itself: outsiders can cause them (an email to the receipts
+ * address from someone not on the team), so they mustn't use up the events one bell reads.
+ */
+const UNSCANNED_EVENTS = ["receipts.email.rejected"];
+
 /** The app page of a record named by a generic event (`projects.update` with its `sourceId`). */
 const RECORD_PAGES: Record<string, { entityType: string; path: string }> = {
   invoices: { entityType: "invoice", path: "/invoices" },
@@ -493,6 +499,8 @@ function scanNotifications(
     const conditions = [
       // The audit trail of automatic changes (src/server/audit/record-changes.ts) is not news.
       notLike(appEvents.type, `${AUTOMATIC_AUDIT_PREFIX}%`),
+      // Never shown, so not counted against MAX_EVENTS_SCANNED either.
+      notInArray(appEvents.type, UNSCANNED_EVENTS),
       gte(appEvents.receivedAt, cutoff),
     ];
     if (before !== null) conditions.push(lt(appEvents.id, before));

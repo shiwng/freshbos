@@ -24,6 +24,7 @@ import { MAX_UPLOAD_BYTES, sniffMediaType } from "../file-storage";
 import { storeFile } from "../ops/domain-files";
 import { ExpenseWriteSchema } from "../ops/domain-expenses";
 import { findLoginMember } from "../services/auth-service";
+import { rateLimit } from "../services/auth-store";
 import { MAX_RECEIPT_ATTACHMENTS, normalizeAddress } from "./types";
 import type { InboundReceiptEmail, IngestResult } from "./types";
 
@@ -43,6 +44,9 @@ function storedAttachments(services: AppServices, messageId: string): Set<number
   return new Set(rows.map((r) => r.index as number));
 }
 
+/** How often a message from someone who isn't on the team is recorded, at most. */
+const REJECTED_EVENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 /** Creates expense drafts (or Uploads) from an emailed receipt. Never throws for bad input. */
 export async function ingestReceiptEmail(
   services: AppServices,
@@ -52,9 +56,12 @@ export async function ingestReceiptEmail(
   const from = normalizeAddress(email.from);
   const member = from ? findLoginMember(db, from) : null;
   if (!member || member.status !== "Active" || !member.permissions.modules.expenses) {
-    services.recordEvent("receipts.email.rejected", "receipt-inbox", {
-      reason: "not-a-member",
-    });
+    // Anyone whose domain passes DMARC gets this far: one event a day, not one per message, so a
+    // stream of them can't push the team's notifications and sign-in records out.
+    if (rateLimit(services.sqlite, "receipts:rejected:not-a-member", 1, REJECTED_EVENT_WINDOW_MS))
+      services.recordEvent("receipts.email.rejected", "receipt-inbox", {
+        reason: "not-a-member",
+      });
     return { ok: false, reason: "This address only accepts receipts from team members." };
   }
 
