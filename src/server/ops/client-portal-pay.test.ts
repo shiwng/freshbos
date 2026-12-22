@@ -793,6 +793,38 @@ describe("the webhook for a portal payment", () => {
     expect(card).toMatchObject({ paymentMethodId: "pm_new", last4: "4242" });
   });
 
+  it("never saves an invited team member's card as the client's AutoPay method", async () => {
+    const s = await setup();
+    const stripe = fakeStripe();
+    s.t.db
+      .insert(schema.recurringProfiles)
+      .values({ sourceId: "rp-1", clientSourceId: "c-acme", autoBill: true, rawJson: {} })
+      .run();
+    s.t.db
+      .insert(schema.clientPortalMembers)
+      .values({
+        sourceId: "m-lee",
+        clientSourceId: "c-acme",
+        email: "lee@acme.example.com",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      })
+      .run();
+    const lee = `${CLIENT_PORTAL_COOKIE_NAME}=${encodeURIComponent(createClientPortalSession(s.t.sqlite, "c-acme", "lee@acme.example.com").token)}`;
+    expect((await s.checkout([{ token: s.tokens.a1 }], lee)).status).toBe(200);
+    const params = stripe.sessions.get("cs_1")!.params;
+    expect(params.get("payment_intent_data[setup_future_usage]")).toBeNull();
+    expect(params.get("metadata[save_card]")).toBeNull();
+    await s.webhook(s.completedEvent(stripe, "cs_1"));
+    expect(s.paymentsOf("a1")).toHaveLength(1);
+    expect(
+      s.t.db
+        .select()
+        .from(schema.clientPaymentMethods)
+        .where(eq(schema.clientPaymentMethods.clientSourceId, "c-acme"))
+        .get(),
+    ).toBeUndefined();
+  });
+
   it("refunds one invoice's part of a shared charge from the app, in full (#698)", async () => {
     const s = await setup();
     const stripe = fakeStripe();

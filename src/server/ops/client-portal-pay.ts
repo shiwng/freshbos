@@ -208,7 +208,7 @@ export const portalCheckout = defineOp({
   input: PortalCheckoutInput,
   run: async (ctx, input) => {
     publicRateLimit(ctx, "portal-checkout", 20);
-    const { client } = requireFullPortalAccess(ctx);
+    const { client, role } = requireFullPortalAccess(ctx);
     const stripe = getStripeCheckoutConfig(ctx);
     if (!stripe)
       throw new OpError(501, "Online payment is not available.", { code: "payment_unavailable" });
@@ -233,7 +233,9 @@ export const portalCheckout = defineOp({
         allocations.map((a) => a.amountMinor),
         currency,
       );
-      const saveCard = clientUsesAutoBill(ctx.db, client.sourceId);
+      // Only the account holder may change the client's saved method (as Add a payment method): a
+      // team member's own card is never kept for AutoPay.
+      const saveCard = role === "holder" && clientUsesAutoBill(ctx.db, client.sourceId);
       try {
         // Charge Card PaymentIntents staff left open for a typed card are canceled first, so they
         // can't be paid as well as this Checkout (#558).

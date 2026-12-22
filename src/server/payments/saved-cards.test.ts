@@ -387,18 +387,18 @@ describe("saving a card at Checkout", () => {
     });
     expect(JSON.stringify(card.json)).not.toMatch(/pm_1|cus_1/);
 
-    // The next Checkout reuses the Stripe customer.
+    // With a card on file, a share link (whoever holds it) pays without replacing it.
     const next = s.sentInvoice(20);
     const nextToken = getOrCreatePublicToken(s.t.sqlite, "invoice", next);
     expect((await s.t.request("POST", `/api/public/invoices/${nextToken}/pay`, {})).status).toBe(
       200,
     );
-    const reuse = stripe.posts("/v1/checkout/sessions")[2].params;
-    expect(reuse.get("customer")).toBe("cus_1");
-    expect(reuse.get("customer_creation")).toBeNull();
+    const again = stripe.posts("/v1/checkout/sessions")[2].params;
+    expect(again.get("payment_intent_data[setup_future_usage]")).toBeNull();
+    expect(again.get("metadata[save_card]")).toBeNull();
   });
 
-  it("detaches the card a newly saved one replaces", async () => {
+  it("keeps the saved card when a share-link Checkout saved another while it was open", async () => {
     const s = await setup();
     const stripe = fakeStripe();
     const invoiceId = s.sentInvoice(80);
@@ -411,16 +411,16 @@ describe("saving a card at Checkout", () => {
       expYear: 2031,
     });
     const completed = {
-      id: "evt_cs_replace",
+      id: "evt_cs_keep",
       type: "checkout.session.completed",
       data: {
         object: {
-          id: "cs_replace",
+          id: "cs_keep",
           payment_status: "paid",
           amount_total: 8000,
           currency: "usd",
-          payment_intent: "pi_checkout_replace",
-          customer: "cus_1",
+          payment_intent: "pi_checkout_keep",
+          customer: "cus_2",
           metadata: {
             freshbos_kind: "invoice",
             freshbos_business: "primary",
@@ -431,11 +431,9 @@ describe("saving a card at Checkout", () => {
       },
     };
     expect((await s.webhook(completed)).status).toBe(200);
-    expect(getSavedCard(s.t.db, s.client.sourceId)?.paymentMethodId).toBe("pm_1");
-    expect(stripe.posts("/v1/payment_methods/pm_old/detach")).toHaveLength(1);
-    // A replay saves and detaches nothing more.
-    await s.webhook(completed);
-    expect(stripe.calls.filter((c) => c.path.endsWith("/detach"))).toHaveLength(1);
+    expect(s.payments(invoiceId)).toHaveLength(1);
+    expect(getSavedCard(s.t.db, s.client.sourceId)?.paymentMethodId).toBe("pm_old");
+    expect(stripe.calls.filter((c) => c.path.endsWith("/detach"))).toHaveLength(0);
   });
 });
 

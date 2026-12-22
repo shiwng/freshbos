@@ -280,9 +280,12 @@ file before any invoice, for AutoPay (and Retry payment) to charge:
   both: use `{{saved_method}}` ("Visa ending 4242") for the method on file; a line
   with it is left out on a first request. Each new link replaces the one before, so at most one request is
   emailed per client a minute: clicking again sooner doesn't send another.
-- A card saved any other way (paying an invoice online while AutoPay is on, or
-  **Charge Card** with **Save this card**) also replaces the saved one, and the
-  old one is removed from Stripe.
+- Paying online while AutoPay is on saves the card too, with limits on who can
+  change it: in the client account only the account holder's payment saves (and
+  replaces) the method, and a payment through an invoice's share link saves one
+  only when the client has none yet. A card saved with **Charge Card** and **Save
+  this card** also replaces the saved one. A replaced method is removed from
+  Stripe.
 - Checkout offers what you turned on in the Stripe dashboard for the client's
   currency: cards, and bank accounts (ACH, Canadian PAD, SEPA Direct Debit) under a
   mandate the client accepts on Stripe's page. Without bank debits turned on it's

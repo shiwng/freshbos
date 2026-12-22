@@ -869,8 +869,11 @@ async function startInvoiceCheckout(
   const profile = getBusinessProfile(db);
   const currency = (inv.currencyCode || profile.currency).toUpperCase();
   const encoded = encodeURIComponent(input.token);
-  // Auto-bill clients: Stripe saves the card for the next recurring invoice.
-  const saveCard = clientUsesAutoBill(db, inv.clientSourceId);
+  // Auto-bill clients: Stripe saves the card for the next recurring invoice. A share link carries no
+  // sign-in, so whoever pays through it may not be the account holder: the card is saved only when
+  // the client has none yet. Replacing one is the holder's, through their client account.
+  const saveCard =
+    clientUsesAutoBill(db, inv.clientSourceId) && !getSavedCard(db, inv.clientSourceId);
   const raw = isRecord(inv.rawJson) ? inv.rawJson : {};
   const prior = isRecord(raw.stripe_checkout) ? stringOrNull(raw.stripe_checkout.id) : null;
   // A Checkout made before auto-bill was turned on (or off) doesn't match: make a new one.

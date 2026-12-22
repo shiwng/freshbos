@@ -41,6 +41,7 @@ import {
   detachReplacedMethod,
   forgetMandate,
   forgetPaymentMethod,
+  getSavedCard,
   paymentTypeFor,
   recordAutoBillFailure,
   setAutoBillState,
@@ -544,7 +545,9 @@ export async function recordCheckoutSession(
         transactionId: chargeRef,
         note: `Paid online (Stripe ${chargeRef})`,
       });
-      if (savedCard && inv.clientSourceId) {
+      // A share-link payment saves a card only for a client without one (startInvoiceCheckout): one
+      // the holder put on file while this Checkout was open is kept.
+      if (savedCard && inv.clientSourceId && !getSavedCard(db, inv.clientSourceId)) {
         const previous = storeSavedCard(db, inv.clientSourceId, savedCard);
         if (previous) onReplaced(inv.clientSourceId, previous);
         services.recordEvent("clients.card_saved", "stripe-webhook", {
