@@ -61,6 +61,7 @@ import {
   createStripeCustomer,
   getStripePaymentIntentFull,
   savedMethodFromPaymentIntent,
+  stripeObjectOfOtherBusiness,
 } from "../stripe";
 import { isDraftInvoice } from "../repositories/resources";
 import { sessionOf } from "./domain-shared";
@@ -701,10 +702,13 @@ export const confirm = defineOp({
       throw new OpError(502, err instanceof Error ? err.message : "Couldn't read the payment");
     }
     const meta = isRecord(intent?.metadata) ? intent.metadata : {};
+    // Another business sharing the Stripe account made this payment: it's theirs to record, never
+    // this one's, even for an invoice with the same id here (#826).
     if (
       !intent ||
       meta.freshbos_kind !== VIRTUAL_TERMINAL_KIND ||
-      meta.invoice_source_id !== sourceId
+      meta.invoice_source_id !== sourceId ||
+      stripeObjectOfOtherBusiness(intent, stripe.business ?? "")
     )
       throw new OpError(404, "Payment not found");
     const recorded = await recordVirtualTerminalPayment(

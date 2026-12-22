@@ -11,7 +11,9 @@
  *   dry run; nothing is saved), each with the card it would link and the client it matched: by a
  *   client id in the customer's metadata first (the FreshBooks client id that imported clients keep
  *   as their id, or Freshbos's own `freshbos_client_source_id`), else by exact email. A customer
- *   whose email belongs to several clients is "ambiguous": the owner picks one. The browser asks
+ *   whose email belongs to several clients is "ambiguous": the owner picks one. A customer that
+ *   another business sharing the Stripe account made (its `freshbos_business` names that business)
+ *   is left out, and Freshbos's own client id is trusted only on customers this business made. The browser asks
  *   for page after page (`nextCursor`), so a large account never runs past a Worker's subrequest
  *   limit in one call: PAGE_SIZE customers, plus one payment-method list per customer that has no
  *   default card.
@@ -30,22 +32,25 @@ import { cardLabel, getSavedCard, storeSavedCard } from "../payments/saved-cards
 import { inTransaction } from "../repositories/resources";
 import { clientDisplayName } from "../repositories/record-labels";
 import {
+  businessTagOfStripeObject,
+  getStripeCustomer,
   getStripeCustomerPaymentMethod,
   listStripeCustomerPaymentMethods,
   listStripeCustomersPage,
   savedMethodFromPaymentMethod,
+  stripeObjectOfOtherBusiness,
 } from "../stripe";
 import type { SavedCardDetails, StripeConfig } from "../stripe";
 import { sessionOf } from "./domain-shared";
-import { getStripeConfig } from "./public-shared";
+import { businessTagOf, getStripeConfig } from "./public-shared";
 import { assertVisible, canSeeClient, filterVisible } from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
 /** Customers per preview call: with one payment-method list each, well under 50 subrequests. */
 export const PAGE_SIZE = 25;
-/** Links per apply call (one Stripe read each). */
-export const APPLY_MAX = 25;
+/** Links per apply call (two Stripe reads each: the customer, then its method): under 50 subrequests. */
+export const APPLY_MAX = 20;
 
 type ClientRow = typeof clients.$inferSelect;
 
@@ -172,6 +177,27 @@ function isClientIdKey(key: string): boolean {
   return /(client|customer|user)(source)?id$/.test(k);
 }
 
+/** Freshbos's own client id key (`freshbos_client_source_id`), which names a client of the business that wrote it. */
+function isFreshbosClientIdKey(key: string): boolean {
+  return key.toLowerCase().replaceAll(/[^a-z0-9]/g, "") === "freshbosclientsourceid";
+}
+
+/**
+ * The metadata client ids of a customer this business may match on. Freshbos's own client id is
+ * another business's when another business made the customer, and unknown when it carries no tag
+ * (a customer copied from elsewhere), so it counts only on customers tagged with this business.
+ */
+function clientIdsOf(customer: Record<string, any>, business: string): string[] {
+  const ownTag = businessTagOfStripeObject(customer) === business;
+  const ids: string[] = [];
+  for (const [k, v] of Object.entries((customer.metadata ?? {}) as Record<string, unknown>)) {
+    if (!isClientIdKey(k) || typeof v !== "string" || !v.trim()) continue;
+    if (isFreshbosClientIdKey(k) && !ownTag) continue;
+    ids.push(v.trim());
+  }
+  return ids;
+}
+
 function linkClient(c: ClientRow): LinkClient {
   return {
     sourceId: c.sourceId,
@@ -184,11 +210,11 @@ const notDeleted = sql`coalesce(${clients.visibilityState}, 0) <> 1`;
 
 /** The clients a page of customers could match, by metadata id and by email. */
 function loadCandidates(ctx: OpContext, customers: Record<string, any>[]) {
+  const business = businessTagOf(ctx);
   const ids = new Set<string>();
   const emails = new Set<string>();
   for (const c of customers) {
-    for (const [k, v] of Object.entries((c.metadata ?? {}) as Record<string, unknown>))
-      if (isClientIdKey(k) && typeof v === "string" && v.trim()) ids.add(v.trim());
+    for (const id of clientIdsOf(c, business)) ids.add(id);
     const email = typeof c.email === "string" ? c.email.trim().toLowerCase() : "";
     if (email) emails.add(email);
   }
@@ -243,12 +269,12 @@ function loadCandidates(ctx: OpContext, customers: Record<string, any>[]) {
 function matchCustomer(
   customer: Record<string, any>,
   cands: ReturnType<typeof loadCandidates>,
+  business: string,
 ): { by: "metadata" | "email" | null; clients: ClientRow[] } {
   const email = typeof customer.email === "string" ? customer.email.trim().toLowerCase() : "";
   const found = email ? cands.byEmail.get(email) : undefined;
-  for (const [k, v] of Object.entries((customer.metadata ?? {}) as Record<string, unknown>)) {
-    if (!isClientIdKey(k) || typeof v !== "string") continue;
-    const row = cands.byId.get(v.trim());
+  for (const id of clientIdsOf(customer, business)) {
+    const row = cands.byId.get(id);
     if (!row) continue;
     // The id names one client and the email others only: the id may be some other system's, so the
     // owner chooses.
@@ -290,12 +316,16 @@ export const preview = defineOp({
     } catch (err) {
       throw stripeFailure(err);
     }
-    const customers = page.data.filter((c) => typeof c.id === "string" && !c.deleted);
+    const business = businessTagOf(ctx);
+    // Another business sharing the Stripe account made these customers: theirs, never listed here.
+    const customers = page.data.filter(
+      (c) => typeof c.id === "string" && !c.deleted && !stripeObjectOfOtherBusiness(c, business),
+    );
     const cands = loadCandidates(ctx, customers);
     const rows: LinkRow[] = [];
     for (const customer of customers) {
       const customerId = String(customer.id);
-      const match = matchCustomer(customer, cands);
+      const match = matchCustomer(customer, cands, business);
       const visibleClients = filterVisible(ctx, "clients", match.clients);
       // Omit Stripe customers matched exclusively to clients outside the caller's Client Access.
       if (match.clients.length > 0 && visibleClients.length === 0) continue;
@@ -395,6 +425,7 @@ export const apply = defineOp({
   run: async (ctx, { links }) => {
     requireOwnerOrAdmin(ctx);
     const stripe = requireStripe(ctx);
+    const business = businessTagOf(ctx);
     const actor = sessionOf(ctx).userSourceId;
     for (const link of links) {
       const client = ctx.db
@@ -430,7 +461,15 @@ export const apply = defineOp({
       }
       let pm: Record<string, any> | null;
       try {
+        // A customer, or card, that another business sharing the Stripe account made is theirs:
+        // never saved here, where Charge Card could charge it and removing it would detach it.
+        const customer = await getStripeCustomer(stripe, link.customerId);
+        if (!customer || stripeObjectOfOtherBusiness(customer, business)) {
+          skip("Stripe has no customer with that id for this business");
+          continue;
+        }
         pm = await getStripeCustomerPaymentMethod(stripe, link.customerId, link.paymentMethodId);
+        if (pm && stripeObjectOfOtherBusiness(pm, business)) pm = null;
       } catch (err) {
         skip(err instanceof Error ? err.message : "Stripe couldn't be reached");
         continue;

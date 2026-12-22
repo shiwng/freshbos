@@ -52,6 +52,12 @@ function fakeStripe(customers: Customer[], methods: Record<string, Record<string
         const data = customers.slice(start, start + limit);
         return Response.json({ data, has_more: start + limit < customers.length });
       }
+      const cus = /^\/v1\/customers\/([^/]+)$/.exec(u.pathname);
+      if (cus) {
+        const found = customers.find((c) => c.id === cus[1]);
+        if (!found) return Response.json({ error: { message: "No such" } }, { status: 404 });
+        return Response.json(found);
+      }
       const list = /^\/v1\/customers\/([^/]+)\/payment_methods$/.exec(u.pathname);
       if (list) return Response.json({ data: methods[list[1]] ?? [], has_more: false });
       const one = /^\/v1\/customers\/([^/]+)\/(payment_methods|sources)\/([^/]+)$/.exec(u.pathname);
@@ -629,6 +635,78 @@ describe("Link saved cards from Stripe", () => {
     });
     expect(res.json.data[22].status).toBe("ambiguous");
     expect(res.json.data[22].candidates).toHaveLength(110);
+  });
+});
+
+describe("Link saved cards from Stripe, with a Stripe account shared by two businesses", () => {
+  // This business is the install's first ("primary"); "b-globex" is another business on it.
+  const OTHER = { freshbos_business: "b-globex" };
+
+  it("leaves out customers another business made, and trusts Freshbos's client id only on its own", async () => {
+    const t = await setup();
+    fakeStripe([
+      {
+        id: "cus_theirs",
+        email: "someone@example.com",
+        metadata: { ...OTHER, freshbos_client_source_id: "101" },
+        invoice_settings: { default_payment_method: card("pm_theirs", "4000") },
+      },
+      // Untagged (copied from another account): listed, but its Freshbos client id isn't trusted.
+      {
+        id: "cus_untagged",
+        email: "nobody@example.com",
+        metadata: { freshbos_client_source_id: "102" },
+        invoice_settings: { default_payment_method: card("pm_untagged", "4001") },
+      },
+      // Made by this business: its client id matches.
+      {
+        id: "cus_ours",
+        email: "nobody-else@example.com",
+        metadata: { freshbos_business: "primary", freshbos_client_source_id: "103" },
+        invoice_settings: { default_payment_method: card("pm_ours", "4002") },
+      },
+    ]);
+    const res = await preview(t);
+    expect(res.status).toBe(200);
+    const ids = res.json.data.map((r: any) => r.customerId);
+    expect(ids).not.toContain("cus_theirs");
+    expect(JSON.stringify(res.json)).not.toContain("someone@example.com");
+    const untagged = res.json.data.find((r: any) => r.customerId === "cus_untagged");
+    expect(untagged.status).toBe("no_client");
+    expect(untagged.candidates).toEqual([]);
+    const ours = res.json.data.find((r: any) => r.customerId === "cus_ours");
+    expect(ours.matchedBy).toBe("metadata");
+    expect(ours.candidates.map((c: any) => c.sourceId)).toEqual(["103"]);
+  });
+
+  it("won't save another business's customer's card on a client here", async () => {
+    const t = await setup();
+    fakeStripe([
+      {
+        id: "cus_theirs",
+        email: "ap@acme.example.com",
+        metadata: OTHER,
+        invoice_settings: { default_payment_method: card("pm_theirs", "4000") },
+      },
+      {
+        id: "cus_cardtheirs",
+        email: "billing@globex.example.com",
+        metadata: {},
+        invoice_settings: {
+          default_payment_method: { ...card("pm_cardtheirs", "4003"), metadata: OTHER },
+        },
+      },
+    ]);
+    const res = await t.request("POST", "/api/settings/stripe-saved-cards/apply", {
+      links: [
+        { customerId: "cus_theirs", paymentMethodId: "pm_theirs", clientSourceId: "101" },
+        { customerId: "cus_cardtheirs", paymentMethodId: "pm_cardtheirs", clientSourceId: "102" },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.data.map((r: any) => r.status)).toEqual(["skipped", "skipped"]);
+    expect(getSavedCard(t.db, "101")).toBeNull();
+    expect(getSavedCard(t.db, "102")).toBeNull();
   });
 });
 

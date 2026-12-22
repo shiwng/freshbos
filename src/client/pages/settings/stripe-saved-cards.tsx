@@ -46,7 +46,7 @@ type ApplyResult = {
 };
 
 /** Links per apply request (the server's APPLY_MAX). */
-const APPLY_BATCH = 25;
+const APPLY_BATCH = 20;
 
 const STATUS_TEXT: Record<LinkRow["status"], string> = {
   ready: "Ready to link",

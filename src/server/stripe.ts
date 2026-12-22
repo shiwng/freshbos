@@ -747,6 +747,42 @@ export async function getStripeCustomerPaymentMethod(
   return json;
 }
 
+/** A Stripe customer, or null when Stripe has no such customer (or it was deleted). */
+export async function getStripeCustomer(
+  config: StripeConfig,
+  customerId: string,
+): Promise<Record<string, any> | null> {
+  const { ok, status, json } = await stripeCall(
+    config,
+    "GET",
+    `/v1/customers/${encodeURIComponent(customerId)}`,
+  );
+  if (status === 404) return null;
+  if (!ok) throw stripeError(status, json);
+  return json.deleted ? null : json;
+}
+
+/**
+ * The business named in a Stripe object's `freshbos_business` metadata, or null when it has none
+ * (older objects, and customers copied from another account, carry no tag).
+ */
+export function businessTagOfStripeObject(object: unknown): string | null {
+  if (!object || typeof object !== "object") return null;
+  const metadata = (object as { metadata?: unknown }).metadata;
+  if (!metadata || typeof metadata !== "object") return null;
+  const tag = (metadata as Record<string, unknown>)[BUSINESS_METADATA_KEY];
+  return typeof tag === "string" && tag ? tag : null;
+}
+
+/**
+ * Whether a Stripe object was made by another business on this install that shares the Stripe
+ * account: it names a business, and not this one (#826). Untagged objects aren't anyone else's.
+ */
+export function stripeObjectOfOtherBusiness(object: unknown, business: string): boolean {
+  const tag = businessTagOfStripeObject(object);
+  return tag !== null && tag !== business;
+}
+
 /** Removes a saved card from its Stripe customer. A card that's already gone counts as removed. */
 export async function detachStripePaymentMethod(
   config: StripeConfig,
