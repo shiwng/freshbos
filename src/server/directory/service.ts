@@ -466,6 +466,60 @@ export class DirectoryService {
   }
 
   /**
+   * The id a business gives someone it invites at `email`: their login's, when the address has one;
+   * else the one already kept for the address by any business that invited it; else a new one,
+   * kept for this business. So every business that invites an address gets the same id, whether or
+   * not it has a login, and the answer tells an inviter nothing about that.
+   */
+  inviteeUserId(businessId: string, email: string, roleLabel: string | null = null): string {
+    const address = email.trim().toLowerCase();
+    const login = this.findUserByEmail(address);
+    if (login) return login.userId;
+    const kept = this.sqlite
+      .prepare("SELECT user_id FROM invitee_ids WHERE email = ? LIMIT 1")
+      .get(address) as { user_id: string } | undefined;
+    const userId = kept?.user_id ?? `user-${crypto.randomUUID()}`;
+    this.sqlite
+      .prepare(
+        `INSERT INTO invitee_ids (email, business_id, user_id, role_label, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(email, business_id) DO UPDATE SET user_id = excluded.user_id, role_label = excluded.role_label`,
+      )
+      .run(address, businessId, userId, roleLabel, nowIso());
+    return userId;
+  }
+
+  /** The business no longer invites `userId` (the invite was deleted, or its address changed). */
+  dropInviteeId(businessId: string, userId: string): void {
+    this.sqlite
+      .prepare("DELETE FROM invitee_ids WHERE business_id = ? AND user_id = ?")
+      .run(businessId, userId);
+  }
+
+  /**
+   * A login now exists for `userId` (set up through `businessId`'s invitation, or SSO there): the
+   * other businesses that invited the address before it had one become pending invitations, as they
+   * would be for an address with a login, and the kept ids go.
+   */
+  private settleInviteeIds(businessId: string, userId: string): void {
+    const rows = this.sqlite
+      .prepare("SELECT business_id, role_label FROM invitee_ids WHERE user_id = ?")
+      .all(userId) as Array<{ business_id: string; role_label: string | null }>;
+    if (!rows.length) return;
+    for (const row of rows)
+      if (row.business_id !== businessId)
+        this.inviteMember(row.business_id, userId, row.role_label);
+    this.sqlite.prepare("DELETE FROM invitee_ids WHERE user_id = ?").run(userId);
+  }
+
+  /** Ids other businesses than `businessId` keep for addresses they invited. */
+  private inviteeIdsElsewhere(businessId: string): Set<string> {
+    const rows = this.sqlite
+      .prepare("SELECT DISTINCT user_id FROM invitee_ids WHERE business_id != ?")
+      .all(businessId) as Array<{ user_id: string }>;
+    return new Set(rows.map((row) => row.user_id));
+  }
+
+  /**
    * The name someone with a login goes by (#831): their My Account name, else their login's. A
    * business that invites them uses it, not the name typed in the invite.
    */
@@ -842,6 +896,7 @@ export class DirectoryService {
       .run(userId, businessId);
     this.revokeApiTokens(businessId, userId);
     this.revokeBusinessInviteToken(businessId, userId);
+    this.dropInviteeId(businessId, userId);
     const activeElsewhere = this.sqlite
       .prepare("SELECT 1 AS x FROM business_memberships WHERE user_id = ? AND status = 'active'")
       .get(userId);
@@ -1164,6 +1219,7 @@ export class DirectoryService {
     if (opts.join) this.addMembers(businessId, [userId], profile.roleLabel ?? null);
     else this.addMemberUnlessInvited(businessId, userId, profile.roleLabel ?? null);
     setCredentialHash(this.sqlite, userId, hashPassword(password));
+    this.settleInviteeIds(businessId, userId);
     if (opts.revokeSessions) revokeUserSessions(this.sqlite, userId, opts.keepToken ?? null);
     // Cancel any pending email-change links and unused password-reset links when a password is set.
     this.sqlite.prepare("DELETE FROM email_change_tokens WHERE user_id = ?").run(userId);
@@ -2262,6 +2318,8 @@ export class DirectoryService {
     // An id another business has an open invite link for is that business's person, not this
     // backup's: the restore makes no login for it and leaves their link alone.
     const invitedElsewhere = this.idsInvitedElsewhere(businessId);
+    // So is an id another business keeps for an address it invited before it had a login.
+    for (const id of this.inviteeIdsElsewhere(businessId)) invitedElsewhere.add(id);
     const own = memberIds.filter(
       (id) => !shared(id) && !notJoined.has(id) && !reactivated(id) && !invitedElsewhere.has(id),
     );
@@ -2981,6 +3039,7 @@ export class DirectoryService {
           "INSERT INTO oidc_links (issuer, subject, user_id, email, created_at) VALUES (?, ?, ?, ?, ?)",
         )
         .run(link.issuer, link.subject, userId, normalizedEmail, nowIso());
+      this.settleInviteeIds(businessId, userId);
       const { token } = createSession(this.sqlite, userId, userAgent);
       return { ok: true as const, token, signed: signSessionToken(token, this.secret()) };
     })();
@@ -3079,6 +3138,8 @@ export const DIRECTORY_METHODS = [
   "cutAccess",
   "cutInactiveMembers",
   "findUserByEmail",
+  "inviteeUserId",
+  "dropInviteeId",
   "nameOf",
   "noteInviteEmailed",
   "confirmEmailedInvite",

@@ -442,6 +442,12 @@ export function createIdentity(deps: Deps) {
     ) => dir.authRequest(request, opts),
     // One login, several businesses (#290 stage 4).
     findUserByEmail: (email: string) => dir.findUserByEmail(email),
+    async inviteeUserId(email: string, roleLabel: string | null = null) {
+      return dir.inviteeUserId(await businessId(), email, roleLabel);
+    },
+    async dropInviteeId(userId: string) {
+      return dir.dropInviteeId(await businessId(), userId);
+    },
     listBusinessesOf: (userId: string) => dir.listBusinessesOf(userId),
     nameOf: (userId: string) => dir.nameOf(userId),
     noteInviteEmailed: (token: string, email: string, sentBy: string) =>

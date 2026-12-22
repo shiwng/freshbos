@@ -449,6 +449,24 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       )`,
     ],
   },
+  {
+    id: 11,
+    name: "one id per invited address, whichever business invites it",
+    sql: [
+      // An address invited before it has a login gets one id, kept here per inviting business,
+      // so every business that invites it gets the same id, as it would if a login existed. The
+      // rows go once a login is set up for the id (other businesses' become pending invitations).
+      `CREATE TABLE IF NOT EXISTS invitee_ids (
+        email TEXT NOT NULL,
+        business_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role_label TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (email, business_id)
+      )`,
+      `CREATE INDEX IF NOT EXISTS invitee_ids_user_idx ON invitee_ids (user_id)`,
+    ],
+  },
 ];
 
 /**
