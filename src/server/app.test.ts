@@ -215,6 +215,39 @@ describe("first-run setup and sessions", () => {
 });
 
 describe("settings secrets", () => {
+  it("drops the SMTP password when the server or user changes without a new one", async () => {
+    await setupOwner();
+    const put = (body: Record<string, unknown>) =>
+      t!.request("PUT", "/api/settings/emails", { ...body, password: TEST_OWNER.password });
+    expect(
+      (
+        await put({
+          smtpHost: "smtp.example.com",
+          smtpPort: 587,
+          smtpUser: "mailer",
+          smtpPass: "s3cret",
+        })
+      ).status,
+    ).toBe(200);
+    const passSet = async () =>
+      (await t!.request("GET", "/api/settings/emails")).json.smtpPassSet as boolean;
+    // Saving the same server keeps it.
+    await put({ smtpHost: "smtp.example.com", smtpPort: 587, smtpUser: "mailer", smtpPass: "" });
+    expect(await passSet()).toBe(true);
+    // A different host, port or user without a password: dropped, never sent to that server.
+    await put({ smtpHost: "smtp.elsewhere.example.com", smtpPass: "" });
+    expect(await passSet()).toBe(false);
+    await put({ smtpHost: "smtp.example.com", smtpPass: "s3cret" });
+    await put({ smtpPort: 2525 });
+    expect(await passSet()).toBe(false);
+    await put({ smtpPass: "s3cret" });
+    await put({ smtpUser: "someone-else" });
+    expect(await passSet()).toBe(false);
+    // With a new password, it's kept.
+    await put({ smtpHost: "smtp.elsewhere.example.com", smtpPass: "n3w" });
+    expect(await passSet()).toBe(true);
+  });
+
   it("never returns secrets, keeps them on empty writes and clears them on null", async () => {
     await setupOwner();
     await t!.request("PUT", "/api/settings/emails", {
@@ -268,7 +301,7 @@ describe("settings secrets", () => {
       expect(resolveSmtpConfig(t!.db).pass).toBe("plain-before-key");
 
       await t!.request("PUT", "/api/settings/emails", {
-        smtpUser: "mailer",
+        smtpFrom: "books@example.com",
         apiKey: "re_new",
         password: TEST_OWNER.password,
       });

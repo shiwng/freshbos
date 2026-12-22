@@ -205,10 +205,11 @@ export const createBusiness = defineOp({
       ok: true as const,
       businessId: created.businessId,
       /** For the new business's own setup (src/routes/api/businesses.ts); never sent to the browser. */
-      // Only someone who manages this business's settings takes its mail server along.
+      // Only an owner of this business takes its mail server along: an admin can't read or change
+      // its password or server here, and would own the new business, where they could.
       emails:
-        auth.member.level >= ROLE_DEFINITIONS.admin.level
-          ? emailSetupToCopy(ctx.db, { includeOwnerConfirmation: auth.member.role === "owner" })
+        auth.member.role === "owner"
+          ? emailSetupToCopy(ctx.db, { includeOwnerConfirmation: true })
           : null,
       owner: {
         firstName: auth.member.firstName || auth.member.fullName || "Owner",

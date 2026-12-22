@@ -239,6 +239,55 @@ describe("one login across businesses", { timeout: 60_000 }, () => {
     );
   });
 
+  it("doesn't let an admin take the business's mail password into a business they create", async () => {
+    const { acme, globex, globexId } = await install();
+    // Jane owns Acme and joins Globex as an admin, who can't read or change Globex's mail server.
+    await globex.request("POST", "/api/team-members", {
+      firstName: "Jane",
+      email: TEST_OWNER.email,
+      role: "admin",
+    });
+    const saved = await globex.request("PUT", "/api/settings/emails", {
+      provider: "smtp",
+      smtpHost: "smtp.globex.example.com",
+      smtpUser: "globex-mailer",
+      smtpPass: "globex-secret",
+      password: GLOBEX_OWNER.password,
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    expect((await acme.request("POST", `/api/businesses/${globexId}/accept`, {})).status).toBe(200);
+    const inGlobex = { "x-freshbos-business": globexId };
+    const janeInGlobex = (
+      globex.sqlite
+        .prepare("SELECT source_id FROM users WHERE email = ?")
+        .get(TEST_OWNER.email) as {
+        source_id: string;
+      }
+    ).source_id;
+    expect(
+      (
+        await globex.request("PUT", `/api/team-members/${janeInGlobex}/permissions`, {
+          customPermissions: { capabilities: { canCreateBusiness: true } },
+        })
+      ).status,
+    ).toBe(200);
+    const created = await acme.request(
+      "POST",
+      "/api/businesses",
+      { name: "Jane's Studio", country: "US", currency: "USD", timezone: "America/Chicago" },
+      inGlobex,
+    );
+    expect(created.status, JSON.stringify(created.json)).toBe(201);
+    const emails = (
+      await acme.request("GET", "/api/settings/emails", undefined, {
+        "x-freshbos-business": created.json.businessId,
+      })
+    ).json;
+    // Only an owner of Globex takes its mail server, and its password, along.
+    expect(emails.smtpPassSet).toBe(false);
+    expect(emails.smtpHost).toBe("");
+  });
+
   it("doesn't let someone who owns no business create one (#290)", async () => {
     const { acme, globex, globexId } = await install();
     const invited = await globex.request("POST", "/api/team-members", {

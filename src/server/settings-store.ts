@@ -395,6 +395,20 @@ export function writeSettingsSection(db: DatabaseClient, section: string, body: 
     const newKey = typeof body.apiKey === "string" && body.apiKey.length > 0;
     if (providerOf(body.provider) !== providerOf(before) && !newKey) delete nextSection.apiKey;
   }
+  // The SMTP password belongs to the server and user it was entered for: changing the host, port or
+  // user without a new password drops it, so it's never sent to a different server.
+  if (section === "emails" && isRecord(body) && isRecord(nextSection)) {
+    const before = isRecord(current.emails) ? current.emails : {};
+    const norm = (v: unknown) =>
+      String(v ?? "")
+        .trim()
+        .toLowerCase();
+    const changed = (["smtpHost", "smtpPort", "smtpUser"] as const).some(
+      (k) => body[k] !== undefined && norm(body[k]) !== norm(before[k]),
+    );
+    const newPass = typeof body.smtpPass === "string" && body.smtpPass.length > 0;
+    if (changed && !newPass) delete nextSection.smtpPass;
+  }
 
   // Background AI categorization sends expenses to the provider: a new provider starts with it off,
   // unless the same request explicitly turns it on.
