@@ -26,6 +26,7 @@ import {
   bankTransactions,
   businessResources,
   clients,
+  expenseCategories,
   timeEntries,
 } from "../../db/schema";
 import type { DatabaseClient } from "../../db/client";
@@ -54,6 +55,7 @@ import {
 } from "../audit/record-changes";
 import { isUnscoped, SCOPED_RESOURCES } from "../services/record-scope";
 import { isCreditAccount } from "../../shared/bank-account-kind";
+import { mayEditServiceCatalog } from "../../shared/api-permissions";
 import { checkedBankAccountMapping } from "../repositories/account-mapping";
 import {
   assertBankMatchUnlocked,
@@ -203,8 +205,69 @@ function writableResource(
 ): ResourceName {
   if (BLOCKED_GENERIC_RESOURCES.has(resource) || resource === "businesses")
     throw new OpError(405, READ_ONLY_ERROR);
+  // History notes are append-only: a note keeps the author, time and text it was written with
+  // (document-notes.ts). Adding one is POST; nothing edits, deletes or runs an action on one.
+  if (resource.toLowerCase() === "auditlogs" && (method !== "POST" || sourceId !== undefined))
+    throw new OpError(405, "Notes in a document's history can't be changed or deleted");
   assertResourceAllowed(ctx, method, resource, sourceId);
+  // A member who may not read business-wide records may not change or delete them either.
+  assertNotBusinessWide(ctx, resource);
   return resource as ResourceName;
+}
+
+/**
+ * A new service from a member who may not edit services (the timer's "add a service"): a name and
+ * description only, billable like every new service. The rate, taxes and the rest need Items &
+ * Services or Create Invoices, as an edit does (checkApiEndpointPermission).
+ */
+const NEW_SERVICE_KEYS_ANYONE = new Set(["name", "title", "description", "billable"]);
+
+function assertNewServiceAllowed(ctx: OpContext, body: Record<string, unknown>): void {
+  const perms = ctx.session?.member.permissions;
+  if (!perms || mayEditServiceCatalog(perms)) return;
+  const extra = Object.keys(body).filter(
+    (key) => body[key] !== undefined && !NEW_SERVICE_KEYS_ANYONE.has(key),
+  );
+  if (extra.length || (body.billable !== undefined && body.billable !== true))
+    throw new OpError(
+      403,
+      "Setting a service's rate, taxes or billing needs Items & Services or Create Invoices",
+    );
+}
+
+/**
+ * An expense category's ledger account and its Cost of Goods Sold flag decide where its expenses
+ * post, for the whole business: changing either needs the chart of accounts, as a bank account's
+ * Posts To does. A name, parent or visibility change doesn't.
+ */
+function assertExpenseCategoryPostingAllowed(
+  ctx: OpContext,
+  body: Record<string, unknown>,
+  existing?: Record<string, unknown>,
+): void {
+  const accountIn =
+    body.accountSourceId !== undefined ? body.accountSourceId : body.account_source_id;
+  const cogsIn = body.isCogs !== undefined ? body.isCogs : body.is_cogs;
+  let cogsBefore = Boolean(existing?.isCogs);
+  if (!existing) {
+    // A new category is COGS when its parent is, unless the body says otherwise.
+    const parentId = stringOrNull(body.parentSourceId ?? body.parentid);
+    cogsBefore = parentId
+      ? Boolean(
+          ctx.db
+            .select({ isCogs: expenseCategories.isCogs })
+            .from(expenseCategories)
+            .where(eq(expenseCategories.sourceId, parentId))
+            .get()?.isCogs,
+        )
+      : false;
+  }
+  const accountChanges =
+    accountIn !== undefined &&
+    (!existing || stringOrNull(accountIn) !== stringOrNull(existing.accountSourceId));
+  const cogsChanges = cogsIn !== undefined && Boolean(cogsIn) !== cogsBefore;
+  if (accountChanges || cogsChanges)
+    requirePermission(ctx, "POST", "/api/resources/journalEntryAccounts");
 }
 
 const optionalText = z.string().max(500).optional();
@@ -944,6 +1007,8 @@ async function createResource(ctx: OpContext, input: z.infer<typeof CreateResour
   const resource = writableResource(ctx, "POST", input);
   const body = scopeWriteBody(ctx, resource, stripProtectedKeys(input.body, resource));
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
+  if (resource === "services") assertNewServiceAllowed(ctx, body);
+  if (resource === "expenseCategories") assertExpenseCategoryPostingAllowed(ctx, body);
   const sendClientInvite = resource === "projects" && takeSendClientInvite(body, ctx);
   // Duplicate Project (#615): the copy keeps the source's settings, team and team rates.
   const duplicateOf = resource === "projects" ? takeDuplicateOf(ctx, body) : null;
@@ -1102,6 +1167,8 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
   const sendClientInvite = resource === "projects" && takeSendClientInvite(body, ctx);
   if (resource === "estimates") assertProposalImagesReadable(ctx, body, existing);
   if (resource === "expenses") assertReceiptAllowed(ctx, body);
+  if (resource === "expenseCategories")
+    assertExpenseCategoryPostingAllowed(ctx, body, existing as Record<string, unknown>);
   if (resource === "projects") {
     assertProjectClientExists(db, body, existing as Record<string, unknown>);
     checkProjectManager(ctx, body, existing as Record<string, unknown>);
@@ -1634,13 +1701,17 @@ const LOCKED_PERIOD_ACTIONS = new Set(["mark_sent", "undelete", "restore"]);
 /** Actions that mark a draft invoice sent, which posts it; one sent already isn't changed by them. */
 const DRAFT_POSTING_ACTIONS = new Set(["send_by_email", "share_link"]);
 
-/** Actions that also write invoices, so they need the invoice permission as well as the URL's. */
+/**
+ * Actions that also write invoices (or delete), so they need that permission as well as the URL's.
+ */
 const ACTION_ALSO_NEEDS: Record<string, [method: string, path: string]> = {
   convert_to_invoice: ["POST", "/api/resources/invoices"],
   convert_to_project: ["POST", "/api/resources/projects"],
   generate_invoice: ["POST", "/api/resources/invoices"],
   unbilled_summary: ["POST", "/api/resources/invoices"],
   apply_credit: ["PUT", "/api/resources/invoices/_"],
+  // Removes a refund outright (no soft delete), so it needs Delete Records like DELETE does.
+  delete_refund: ["DELETE", "/api/resources/creditNotes/_"],
   generate_now: ["POST", "/api/resources/invoices"],
   invoice_excess: ["POST", "/api/resources/invoices"],
 };
@@ -1883,8 +1954,16 @@ export const action = defineOp({
     }
     // Lock Date: actions that change a transaction in the locked period (sending a draft into the
     // books, bringing a deleted one back) are refused like an edit.
+    // A deleted transaction is out of the books and an archived one is in them, so archiving a
+    // deleted one (or archiving it as a resolved duplicate) brings it back like restore does.
+    const archivesDeleted =
+      (input.action === "archive" ||
+        (input.action === "resolve_duplicate" &&
+          Boolean(body.archive ?? body.resolution === "archive"))) &&
+      Number((existing as Record<string, unknown> | undefined)?.visibilityState ?? 0) === 1;
     if (
       LOCKED_PERIOD_ACTIONS.has(input.action) ||
+      archivesDeleted ||
       (DRAFT_POSTING_ACTIONS.has(input.action) &&
         resource === "invoices" &&
         isDraftInvoice(existing as Parameters<typeof isDraftInvoice>[0]))

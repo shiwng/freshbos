@@ -5,7 +5,7 @@
  */
 import { eq } from "drizzle-orm";
 import { businessResources, estimates, invoices } from "../../db/schema";
-import { actorOf } from "./domain-shared";
+import { actorOf, requirePermission } from "./domain-shared";
 import { cleanCommentBody } from "./document-comments";
 import { assertVisible } from "./record-scope";
 import { OpError } from "./types";
@@ -15,6 +15,12 @@ export function createDocumentNote(ctx: OpContext, body: Record<string, unknown>
   const entityType = body.entityType;
   if (entityType !== "invoice" && entityType !== "estimate")
     throw new OpError(400, "A comment belongs to an invoice or an estimate");
+  // The notes route opens with Invoices or Estimates: a note needs its own document's module.
+  requirePermission(
+    ctx,
+    "GET",
+    entityType === "invoice" ? "/api/resources/invoices" : "/api/resources/estimates",
+  );
   const sourceIdIn =
     body.entitySourceId ??
     (entityType === "invoice" ? body.invoiceSourceId : body.estimateSourceId);

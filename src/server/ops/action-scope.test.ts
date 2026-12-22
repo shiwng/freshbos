@@ -141,7 +141,8 @@ describe("actions run only on their own kind of record", () => {
         `/api/resources/services/${ownerEntry}/actions/${action}`,
         body,
       );
-      expect(res.status, action).toBe(400);
+      // 403 since contractors may not change services at all; 400 for the mismatch otherwise.
+      expect([400, 403], action).toContain(res.status);
     }
     as("owner");
     const entry = (await t.request("GET", `/api/resources/timeEntries/${ownerEntry}`)).json.data;

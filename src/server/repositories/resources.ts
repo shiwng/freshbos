@@ -15986,6 +15986,11 @@ function executeSyncResourceAction(
       const exp = db.select().from(expenses).where(eq(expenses.sourceId, sourceId)).get();
       if (!exp) return { ok: false, error: "Expense not found" };
       const shouldArchive = Boolean(body.archive ?? body.resolution === "archive");
+      // Archiving a deleted expense brings it back into the books, as archive does above.
+      if (shouldArchive && Number(exp.visibilityState ?? 0) === 1) {
+        const problem = expensePaidAsBillProblem(db, exp as unknown as Record<string, unknown>);
+        if (problem) return { ok: false, error: problem };
+      }
       const raw: Record<string, unknown> = isRecord(exp.rawJson)
         ? { ...exp.rawJson, isduplicate: false }
         : { isduplicate: false };

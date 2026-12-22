@@ -49,7 +49,7 @@ import { publicRateLimit } from "./public-shared";
 import type { BinaryResult } from "./public";
 import { assertClientRefsVisible, canSeeClient } from "./record-scope";
 import { emailLinkBase } from "./session";
-import { sessionOf, stringOrNull } from "./domain-shared";
+import { requirePermission, sessionOf, stringOrNull } from "./domain-shared";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -317,6 +317,31 @@ function assertAgreementRefsVisible(ctx: OpContext, data: AgreementInput): void 
   }
 }
 
+const INVOICE_WRITE = ["PUT", "/api/resources/invoices/_"] as const;
+const RECURRING_WRITE = ["PUT", "/api/resources/recurringProfiles/_"] as const;
+
+/**
+ * An agreement's "when signed" actions email its invoice and restart its recurring template, with
+ * no further check, so they need the member to be able to do that themselves: Invoices with Create
+ * Invoices. Linking one needs reading it. `data` is a create or update body, or a stored agreement.
+ */
+function assertAgreementActionsAllowed(
+  ctx: OpContext,
+  data: {
+    invoiceSourceId?: unknown;
+    recurringProfileSourceId?: unknown;
+    onSignedSendInvoice?: unknown;
+    onSignedActivateRecurring?: unknown;
+  },
+): void {
+  if (data.onSignedSendInvoice === true) requirePermission(ctx, ...INVOICE_WRITE);
+  else if (stringOrNull(data.invoiceSourceId)?.trim())
+    requirePermission(ctx, "GET", "/api/resources/invoices");
+  if (data.onSignedActivateRecurring === true) requirePermission(ctx, ...RECURRING_WRITE);
+  else if (stringOrNull(data.recurringProfileSourceId)?.trim())
+    requirePermission(ctx, "GET", "/api/resources/recurringProfiles");
+}
+
 /** POST /api/agreements: a new draft (optionally from a template). */
 export const create = defineOp({
   access: "session",
@@ -325,6 +350,7 @@ export const create = defineOp({
     const data = input(body);
     assertImagesReadable(ctx, data.bodyHtml);
     assertAgreementRefsVisible(ctx, data);
+    assertAgreementActionsAllowed(ctx, data);
     const row = await run(() => createAgreement(ctx.db, data, actor(ctx)));
     ctx.services.recordEvent("agreements.create", "agreements", {
       userSourceId: actor(ctx).userSourceId,
@@ -347,6 +373,7 @@ export const update = defineOp({
     const data = input(body);
     assertImagesReadable(ctx, data.bodyHtml, existing.bodyHtml);
     assertAgreementRefsVisible(ctx, data);
+    assertAgreementActionsAllowed(ctx, data);
     const row = await run(() => updateAgreement(ctx.db, sourceId, data));
     ctx.services.recordEvent("agreements.update", "agreements", {
       userSourceId: actor(ctx).userSourceId,
@@ -394,7 +421,8 @@ export const send = defineOp({
   access: "session",
   input: GetInput,
   run: async (ctx, { sourceId }) => {
-    visible(ctx, sourceId);
+    // Checked on the stored agreement too: someone else may have linked the invoice.
+    assertAgreementActionsAllowed(ctx, visible(ctx, sourceId));
     const result = await run(() => sendAgreement(deps(ctx), sourceId, actor(ctx)));
     return {
       ok: true as const,
@@ -484,7 +512,7 @@ export const duplicate = defineOp({
   access: "session",
   input: GetInput,
   run: async (ctx, { sourceId }) => {
-    visible(ctx, sourceId);
+    assertAgreementActionsAllowed(ctx, visible(ctx, sourceId));
     const row = await run(() => duplicateAgreement(ctx.db, sourceId, actor(ctx)));
     ctx.setStatus(201);
     return { ok: true as const, data: await detail(ctx, row) };

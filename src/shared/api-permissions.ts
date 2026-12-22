@@ -117,6 +117,22 @@ export const BLOCKED_GENERIC_RESOURCES = new Set([
  */
 const canWriteInvoices = (perms: EndpointPermissions) => perms.capabilities.canCreateInvoices;
 
+/**
+ * Services, service rates and tasks set the rate time is billed at for the whole business. Time
+ * Tracking reads them, and the timer adds a service by name, but changing them needs what the
+ * Items & Services page needs: the module, or Invoices with Create Invoices.
+ */
+export function mayEditServiceCatalog(perms: EndpointPermissions): boolean {
+  return (
+    perms.role === "owner" ||
+    perms.modules.itemsAndServices ||
+    (perms.modules.invoices && perms.capabilities.canCreateInvoices)
+  );
+}
+
+/** Service, service rate and task addresses; a new service (POST to the list) is checked by the op. */
+const SERVICE_CATALOG_PATH = /^\/api\/resources\/(?:services|servicerates|tasks)(?:\/|$)/;
+
 const RESOURCE_MODULES: Array<{
   prefixes: string[];
   module: ModuleKey;
@@ -693,6 +709,19 @@ export function checkApiEndpointPermission(
   if (pathname === "/api/timer") {
     if (perms.modules.timeTracking) return { allowed: true };
     return denyModule(perms, "timeTracking", "Time Tracking");
+  }
+
+  if (
+    isMutation &&
+    SERVICE_CATALOG_PATH.test(pathname) &&
+    !(method === "POST" && pathname === "/api/resources/services") &&
+    !mayEditServiceCatalog(perms)
+  ) {
+    return {
+      allowed: false,
+      requiredModule: "itemsAndServices",
+      reason: `Role '${perms.role}' can't change services, their rates or tasks`,
+    };
   }
 
   for (const rule of RESOURCE_MODULES) {

@@ -6,6 +6,7 @@ import type { DatabaseClient } from "../../db/client";
 import { migrateDatabase } from "../../db/migrations";
 import * as schema from "../../db/schema";
 import { loadLedgerLines } from "../repositories/ledger";
+import { writeSettingsSection } from "../settings-store";
 import { deleteTypedResource, updateTypedResource } from "../repositories/resources";
 import {
   assertBankTransactionUnlocked,
@@ -276,6 +277,14 @@ describe("adding unmatched money in as other income", () => {
     });
     expect(getTx("tx-in")).toMatchObject({ status: "matched" });
     expectError(() => createIncomeForTransaction(db, "tx-in"), 409, /already matched/);
+  });
+
+  it("refuses a deposit dated in the locked period, on an account with no ledger account", () => {
+    addTx("tx-locked", "2025-12-15", "-15.00");
+    writeSettingsSection(db, "accounting", { financialLockDate: "2025-12-31" });
+    expectError(() => createIncomeForTransaction(db, "tx-locked"), 409, /locked/);
+    expect(db.select().from(schema.otherIncomes).all()).toEqual([]);
+    expect(getTx("tx-locked")).toMatchObject({ status: "unmatched" });
   });
 
   it("refuses money out", () => {

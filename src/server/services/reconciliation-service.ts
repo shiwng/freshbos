@@ -1072,6 +1072,9 @@ export function createIncomeForTransaction(db: DatabaseClient, txSourceId: strin
   return inTransaction(db, () => {
     const tx = getTransaction(db, txSourceId);
     assertBankTransactionUnlocked(db, txSourceId);
+    // The income is dated on the bank line's date, so it can't land in a locked period, whether
+    // or not the bank account has a ledger account of its own (checked again on the match).
+    assertDateUnlocked(db, tx.date, "income");
     const baseCurrency = getBusinessProfile(db).currency;
     const currency = (tx.currencyCode || baseCurrency).toUpperCase();
     const decimals = moneyDecimals(currency);

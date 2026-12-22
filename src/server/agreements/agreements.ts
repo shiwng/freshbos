@@ -1234,6 +1234,17 @@ export async function sendAgreement(deps: AgreementDeps, sourceId: string, actor
     title: rendered.title,
     contentHtml: rendered.html,
   });
+  // The checks above wait (images, hashing), so a second send, or an edit, may have run meanwhile.
+  // Written with no wait from here on, and only if it is still the draft that was rendered.
+  const current = requireAgreement(db, sourceId);
+  const currentSigners = loadSigners(db, sourceId);
+  if (
+    current.status !== "draft" ||
+    current.updatedAt !== row.updatedAt ||
+    currentSigners.map((s) => `${s.sourceId}:${s.email}`).join() !==
+      signers.map((s) => `${s.sourceId}:${s.email}`).join()
+  )
+    throw new AgreementError(409, "This agreement changed while it was being sent. Try again.");
   const sentAt = nowIso();
   setAgreement(db, sourceId, {
     status: "sent",
@@ -1579,6 +1590,9 @@ export async function signAsSigner(
     const me = latest.find((s) => s.sourceId === signer.sourceId);
     if (current.status !== "sent" || !me)
       throw new AgreementError(409, "This agreement can no longer be signed.", current.status);
+    // The text signed is the text that was checked: refused if it was sent again meanwhile.
+    if (current.contentHash !== row.contentHash)
+      throw new AgreementError(409, "This agreement changed. Open it again to sign.", "changed");
     if (me.status === "signed") throw new AgreementError(409, "You already signed it.", "signed");
     if (!isTurn(current, latest, me))
       throw new AgreementError(409, "Another signer signs first.", "not_your_turn");

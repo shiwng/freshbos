@@ -20,6 +20,7 @@ import { eq } from "drizzle-orm";
 import type { DatabaseClient, SqliteDatabase } from "../../db/client";
 import { expenseCategories, expenses } from "../../db/schema";
 import { readSettings } from "../settings-store";
+import { assertDateUnlocked, financialLockDate, isDateLocked } from "../repositories/lock-date";
 import { buildMerchantModel, categorizeTransaction } from "../services/banking-service";
 import { AI_PROVIDERS, createDecider, deciderConfigProblem, isAiProviderId } from "./decider";
 import type { AiProviderId, DeciderConfig } from "./decider";
@@ -160,8 +161,12 @@ export function scrubDescription(text: string | null | undefined): string {
     .slice(0, 300);
 }
 
-/** Uncategorized expenses that have no AI result yet (newest first). */
+/**
+ * Uncategorized expenses that have no AI result yet (newest first). Expenses dated in the locked
+ * period (Settings → Accounting → Lock Date) are left alone, as an edit of them would be refused.
+ */
 function pendingExpenses(
+  db: DatabaseClient,
   sqlite: SqliteDatabase,
   uncategorizedIds: Set<string>,
   limit: number,
@@ -175,6 +180,11 @@ function pendingExpenses(
   ];
   // Lists are one JSON parameter each: Durable Object SQLite allows 100 bound parameters.
   const params: unknown[] = ids.length ? [jsonListParam(ids)] : [];
+  const lockDate = financialLockDate(db);
+  if (lockDate) {
+    filters.push("(e.date IS NULL OR substr(e.date, 1, 10) > ?)");
+    params.push(lockDate);
+  }
   if (only?.length) {
     filters.push(`e.source_id IN ${JSON_LIST_SQL}`);
     params.push(jsonListParam(only));
@@ -189,7 +199,7 @@ function pendingExpenses(
 
 export function countPendingExpenses(deps: Deps): number {
   const { uncategorizedIds } = loadCategoryOptions(deps.db);
-  return pendingExpenses(deps.sqlite, uncategorizedIds, 100_000).length;
+  return pendingExpenses(deps.db, deps.sqlite, uncategorizedIds, 100_000).length;
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +302,8 @@ export function applyExpenseCategory(
 ): boolean {
   const exp = db.select().from(expenses).where(eq(expenses.sourceId, expenseSourceId)).get();
   if (!exp) return false;
+  // An expense in the locked period keeps its category, as when it's edited by hand.
+  assertDateUnlocked(db, exp.date, "expense");
   const category = db
     .select()
     .from(expenseCategories)
@@ -359,6 +371,7 @@ export async function categorizeExpenses(
   if (!options.length) throw new Error("There are no expense categories to choose from.");
   const byKey = new Map(options.map((o) => [o.key, o]));
   const rows = pendingExpenses(
+    deps.db,
     deps.sqlite,
     uncategorizedIds,
     Math.min(Math.max(opts.limit ?? 25, 1), 200),
@@ -439,6 +452,8 @@ export async function categorizeExpenses(
   if (!opts.dryRun) {
     let applied = 0;
     for (const d of decisions) {
+      // The Lock Date may have moved while the model was answering.
+      if (isDateLocked(deps.db, d.date)) continue;
       if (d.status === "applied" && d.categorySourceId) {
         const ok = applyExpenseCategory(deps.db, d.expenseSourceId, d.categorySourceId, {
           autoCategorizedBy: `ai:${config.provider}`,
@@ -720,7 +735,9 @@ export function aiCategorizationPendingAt(deps: Deps): number | null {
   const cfg = resolveAiConfig(deps.db);
   if (!cfg?.auto || aiConfigProblem(cfg)) return null;
   const { uncategorizedIds } = loadCategoryOptions(deps.db);
-  return pendingExpenses(deps.sqlite, uncategorizedIds, 1).length ? Date.now() + 2_000 : null;
+  return pendingExpenses(deps.db, deps.sqlite, uncategorizedIds, 1).length
+    ? Date.now() + 2_000
+    : null;
 }
 
 /**
