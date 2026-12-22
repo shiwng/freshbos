@@ -391,13 +391,13 @@ describe("who reminders go to (FreshBooks: whoever the invoice was sent to)", ()
       entityType: "invoice",
       entitySourceId: i.sourceId,
       clientSourceId: s.client.sourceId,
-      toEmail: "billing@acme.example",
+      toEmail: "billing@acme.example.com",
       attachPdf: false,
     });
     const other = any(
       createTypedResource(s.t.db, "clients", {
         organization: "Initech",
-        email: "ap@initech.example",
+        email: "ap@initech.example.com",
       }),
     );
     s.t.db
@@ -406,10 +406,10 @@ describe("who reminders go to (FreshBooks: whoever the invoice was sent to)", ()
       .where(eq(schema.invoices.sourceId, i.sourceId))
       .run();
     await sendReminderNow(s.deps, i.sourceId);
-    expect(s.sends[1].to).toEqual(["ap@initech.example"]);
+    expect(s.sends[1].to).toEqual(["ap@initech.example.com"]);
     await s.step(addIsoDays(s.today, 1));
-    expect(s.sends[2].to).toEqual(["ap@initech.example"]);
-    expect(s.sends.slice(1).flatMap((m) => m.to)).not.toContain("billing@acme.example");
+    expect(s.sends[2].to).toEqual(["ap@initech.example.com"]);
+    expect(s.sends.slice(1).flatMap((m) => m.to)).not.toContain("billing@acme.example.com");
   });
 
   it("falls back to the client's primary email for an invoice never emailed from here", async () => {
