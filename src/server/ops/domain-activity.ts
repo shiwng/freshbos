@@ -234,6 +234,19 @@ function resolveEmailedDocument(
 }
 
 /**
+ * The hourly limit on emails a member sends (60 an hour), shared by every route that emails on a
+ * member's behalf: POST /api/emails/send, send_by_email, reminders, Generate Now on a recurring
+ * template, agreement emails and payment thank-yous. Nothing to count without a member.
+ */
+export function assertEmailHourlyLimit(ctx: OpContext): void {
+  const userSourceId = ctx.session?.userSourceId;
+  if (!userSourceId) return;
+  if (!rateLimit(ctx.sqlite, `email-send:${userSourceId}`, 60, 60 * 60 * 1000)) {
+    throw new OpError(429, "Too many emails sent. Try again later.");
+  }
+}
+
+/**
  * The checks every email a member sends gets, whichever route sends it (POST /api/emails/send, or
  * the send_by_email action on an invoice, estimate or credit note): the hourly limit, the
  * document's module and Create Invoices, and Client Access on the client and the document.
@@ -250,9 +263,7 @@ export function assertMaySendEmail(
   },
 ) {
   const auth = sessionOf(ctx);
-  if (!rateLimit(ctx.sqlite, `email-send:${auth.userSourceId}`, 60, 60 * 60 * 1000)) {
-    throw new OpError(429, "Too many emails sent. Try again later.");
-  }
+  assertEmailHourlyLimit(ctx);
   // Invite, reset and sign-in emails are sent by the app only (and shown to owners only).
   if (isAccountEmailType(payload.entityType))
     throw new OpError(400, "This email type is sent by the app and can't be sent here");

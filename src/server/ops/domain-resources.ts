@@ -1819,6 +1819,22 @@ export const action = defineOp({
     } else {
       throw new OpError(404, "Not found");
     }
+    if (input.action === "generate_invoice" && resource === "timeEntries" && existing) {
+      // An empty list of ids on one entry makes the repository pick time by client and project,
+      // like the "all" id above: everyone's time, so the same check.
+      const ids = body.timeEntryIds ?? body.sourceIds;
+      if (Array.isArray(ids) && ids.length === 0 && scopeOf(ctx).timeEntries !== "all")
+        throw new OpError(403, "Invoicing time across entries needs access to everyone's time");
+    }
+    if (input.action === "duplicate" && existing) {
+      // A copy is a new record: the same permission and scope checks as creating one (a member who
+      // can't add projects can't copy one, nor log time again in a teammate's name).
+      assertResourceAllowed(ctx, "POST", resource);
+      const copy: Record<string, unknown> = { ...(existing as Record<string, unknown>) };
+      delete copy.id;
+      delete copy.sourceId;
+      scopeWriteBody(ctx, resource, copy);
+    }
     if (
       (input.action === "mark_billed" ||
         input.action === "generate_invoice" ||
@@ -1890,6 +1906,15 @@ export const action = defineOp({
           403,
           "Only owners and admins can generate and charge an automatic-billing recurring invoice",
         );
+      // A template that emails its invoice sends an email for the member: the same checks (and
+      // hourly limit) as any email they send.
+      const template = existing as Record<string, unknown> | undefined;
+      if (template?.sendEmail)
+        assertMaySendEmail(ctx, {
+          entityType: "invoice",
+          entitySourceId: null,
+          clientSourceId: stringOrNull(template.clientSourceId),
+        });
       // Recurring template → invoice now (src/server/recurring), dated today and delivered as the
       // template says (emailed or a draft; AutoPay charges the saved card).
       try {
@@ -1925,6 +1950,14 @@ export const action = defineOp({
       }
     }
     if (input.action === "send_reminder") {
+      // A reminder is an email the member sends: the same checks and hourly limit as any other.
+      assertMaySendEmail(ctx, {
+        entityType: "invoice",
+        entitySourceId: input.sourceId,
+        clientSourceId: stringOrNull(
+          (existing as Record<string, unknown> | undefined)?.clientSourceId,
+        ),
+      });
       try {
         const email = await sendReminderNow(
           { db: ctx.db, sqlite: ctx.sqlite, appUrl: ctx.env.appUrl },

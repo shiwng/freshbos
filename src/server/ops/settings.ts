@@ -19,6 +19,7 @@ import {
   createEmailTransport,
   emailSetupProblem,
   emailTransportNeedsOwnerReview,
+  fromAddressIsBusinessEmail,
   isEmailConfigured,
   parseAddress,
   resolveEmailTransportConfig,
@@ -262,6 +263,61 @@ const EMAIL_TRANSPORT_FIELDS = [
 ] as const;
 const EMAIL_SECRET_FIELDS = new Set<string>(["smtpPass", "apiKey"]);
 
+/**
+ * The transport fields as the mailer reads them, so the owner-only check below compares the value
+ * that is stored: smtpSecure a boolean, smtpPort a port number (or empty), the rest text. Anything
+ * else is a 400, never a value the check reads one way and the mailer another.
+ */
+export function normalizeEmailTransportFields(
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  const out = { ...body };
+  for (const field of EMAIL_TRANSPORT_FIELDS) {
+    if (!(field in out)) continue;
+    const value = out[field];
+    if (field === "smtpSecure") {
+      if (value === null || value === undefined || value === "") out[field] = false;
+      else if (value === true || value === "true") out[field] = true;
+      else if (value === false || value === "false") out[field] = false;
+      else throw new OpError(400, "smtpSecure must be true or false");
+      continue;
+    }
+    if (field === "smtpPort") {
+      if (value === null || value === undefined || value === "") {
+        out[field] = "";
+        continue;
+      }
+      const port = typeof value === "number" ? value : Number(String(value).trim());
+      if (!Number.isInteger(port) || port < 1 || port > 65535 || typeof value === "boolean")
+        throw new OpError(400, "smtpPort must be a port number from 1 to 65535");
+      out[field] = port;
+      continue;
+    }
+    if (value !== null && value !== undefined && typeof value !== "string")
+      throw new OpError(400, `${field} must be text`);
+  }
+  return out;
+}
+
+/**
+ * With no From address of its own (Settings → Email, EMAIL_FROM or SMTP_FROM), mail goes out from
+ * the business email: changing it then changes the From address, which only an owner may do.
+ */
+export function assertBusinessEmailChangeAllowed(ctx: OpContext, nextEmail: unknown): void {
+  if (nextEmail === undefined) return;
+  const role = ctx.session?.member.role;
+  if (!role || role === "owner") return;
+  if (!fromAddressIsBusinessEmail(ctx.db)) return;
+  const norm = (v: unknown) =>
+    v === null || v === undefined ? "" : String(v).trim().toLowerCase();
+  if (norm(nextEmail) === norm(getBusinessProfile(ctx.db).email)) return;
+  throw new OpError(
+    403,
+    "This business sends its email from the business email address, so only an owner can change it. Set a From address in Settings → Email first.",
+    { fields: ["email"] },
+  );
+}
+
 /** The transport fields `body` would change (a secret: any value but empty, which keeps it). */
 function changedEmailTransportFields(db: OpContext["db"], body: Record<string, unknown>): string[] {
   const current = (readSettings(db) as Record<string, any>).emails ?? {};
@@ -457,6 +513,7 @@ export const updateSection = defineOp({
         throw new OpError(400, "Unknown number and date format (locale)");
       }
       // Date Format: one of FreshBooks' formats, or "" for Automatic (the locale's numeric date).
+      if (section === "business") assertBusinessEmailChangeAllowed(ctx, body.email);
       if (section === "business" && body.dateFormat !== undefined) {
         const chosen = normalizeDateFormat(body.dateFormat);
         if (!chosen && String(body.dateFormat ?? "").trim())
@@ -508,7 +565,7 @@ export const updateSection = defineOp({
         code,
         ...clean
       } = body;
-      body = clean;
+      body = normalizeEmailTransportFields(clean);
       const changed = changedEmailTransportFields(ctx.db, body);
       if (changed.length > 0) {
         if (auth.member.role !== "owner")

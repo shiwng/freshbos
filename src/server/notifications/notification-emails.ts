@@ -2828,12 +2828,20 @@ export async function sendPaymentThankYou(
     cc?: string | null;
     subject: string;
     body: string;
+    /** False for a sender who may not open invoices: no link to the invoice goes out (left blank). */
+    includeLink?: boolean;
   },
 ) {
+  const includeLink = input.includeLink !== false;
   const links = resolveShareLinks(
     deps.db,
-    input.body.replaceAll(THANK_YOU_LINK_FIELD, shareLinkMarker("invoice", input.invoiceSourceId)),
-    { entityType: "invoice", entitySourceId: input.invoiceSourceId },
+    input.body.replaceAll(
+      THANK_YOU_LINK_FIELD,
+      includeLink ? shareLinkMarker("invoice", input.invoiceSourceId) : "",
+    ),
+    includeLink
+      ? { entityType: "invoice", entitySourceId: input.invoiceSourceId }
+      : { entityType: null, entitySourceId: null },
   );
   return sendEmail(deps.db, {
     toEmail: input.to,

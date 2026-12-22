@@ -393,6 +393,31 @@ function bodyValues(body: Record<string, unknown>, ...keys: string[]): string[] 
 }
 
 /**
+ * Members who see only their assigned projects put expenses and mileage trips only on those, as
+ * they log time only on those: a project they aren't on (even one with no client, or a client they
+ * work with) is refused. An expense already on such a project may keep it (`current`).
+ */
+export function assertExpenseProjectAssigned(
+  ctx: OpContext,
+  body: Record<string, unknown>,
+  current?: string | null,
+): void {
+  if (!ctx.session) return;
+  const scope = scopeOf(ctx);
+  if (scope.projects !== "assigned") return;
+  for (const projectId of bodyValues(
+    body,
+    "projectSourceId",
+    "project_source_id",
+    "project_id",
+    "projectid",
+  )) {
+    if (projectId !== (current ?? undefined) && !canSeeProject(scope, projectId))
+      throw new OpError(403, "You can only add expenses to projects you're assigned to");
+  }
+}
+
+/**
  * Checks (and where needed rewrites) the body of a create or update on a scoped resource:
  * - members limited to their own time see only their own entries, so they can't log time for
  *   someone else: the entry is always theirs.
@@ -506,6 +531,13 @@ export function scopeWriteBody(
       }
     }
   }
+
+  if (resource === "expenses")
+    assertExpenseProjectAssigned(
+      ctx,
+      out,
+      isRecord(existing) ? bodyValue(existing, "projectSourceId", "project_source_id") : undefined,
+    );
 
   if (resource === "expenseTaxes" || resource === "expenseAttachments") {
     const owned = expenseOwnedLookup(ctx, scope);
@@ -853,15 +885,20 @@ export function clientAccessSql(
   };
 }
 
-/** Expenses the member may see (alias.staff_source_id and alias.client_source_id), or null for all. */
+/**
+ * Expenses (or mileage trips) the member may see, or null for all: their own (alias.staff_source_id)
+ * for members limited to their own, and Client Access on the row's client, or its project's client
+ * when it has none, as a single expense is checked (services/record-scope.ts).
+ */
 export function scopedExpensesSql(
   ctx: OpContext,
   alias: string,
 ): { clause: string; params: string[] } | null {
-  const parts = [
-    ownExpensesSql(ctx, alias),
-    clientAccessSql(ctx, `${alias}.client_source_id`),
-  ].filter((p): p is { clause: string; params: string[] } => p !== null);
+  const clientOf = `COALESCE(NULLIF(${alias}.client_source_id, ''),
+    (SELECT sp.client_source_id FROM projects sp WHERE sp.source_id = ${alias}.project_source_id))`;
+  const parts = [ownExpensesSql(ctx, alias), clientAccessSql(ctx, `(${clientOf})`)].filter(
+    (p): p is { clause: string; params: string[] } => p !== null,
+  );
   if (!parts.length) return null;
   return {
     clause: parts.map((p) => p.clause).join(" AND "),

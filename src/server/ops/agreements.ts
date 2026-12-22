@@ -50,6 +50,7 @@ import type { BinaryResult } from "./public";
 import { assertClientRefsVisible, canSeeClient } from "./record-scope";
 import { emailLinkBase } from "./session";
 import { requirePermission, sessionOf, stringOrNull } from "./domain-shared";
+import { assertEmailHourlyLimit } from "./domain-activity";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -423,6 +424,8 @@ export const send = defineOp({
   run: async (ctx, { sourceId }) => {
     // Checked on the stored agreement too: someone else may have linked the invoice.
     assertAgreementActionsAllowed(ctx, visible(ctx, sourceId));
+    // Emails the signers: counted in the member's hourly email limit.
+    assertEmailHourlyLimit(ctx);
     const result = await run(() => sendAgreement(deps(ctx), sourceId, actor(ctx)));
     return {
       ok: true as const,
@@ -444,6 +447,8 @@ export const remind = defineOp({
   input: RemindInput,
   run: async (ctx, { sourceId, signerSourceId }) => {
     visible(ctx, sourceId);
+    // Emails the signers: counted in the member's hourly email limit.
+    assertEmailHourlyLimit(ctx);
     const result = await run(() =>
       remindSigners(deps(ctx), sourceId, actor(ctx), { signerSourceId: signerSourceId ?? null }),
     );
@@ -462,6 +467,8 @@ export const resendCompletion = defineOp({
   input: ResendCompletionInput,
   run: async (ctx, { sourceId, signerSourceId }) => {
     visible(ctx, sourceId);
+    // Emails the signers: counted in the member's hourly email limit.
+    assertEmailHourlyLimit(ctx);
     const result = await run(() =>
       resendCompletionEmail(deps(ctx), sourceId, signerSourceId, actor(ctx)),
     );
@@ -481,6 +488,8 @@ export const voidOp = defineOp({
   input: VoidInput,
   run: async (ctx, { sourceId, reason }) => {
     visible(ctx, sourceId);
+    // Emails the signers: counted in the member's hourly email limit.
+    assertEmailHourlyLimit(ctx);
     const row = await run(() => voidAgreement(deps(ctx), sourceId, actor(ctx), reason ?? null));
     return { ok: true as const, data: await detail(ctx, row) };
   },

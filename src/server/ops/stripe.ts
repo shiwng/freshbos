@@ -699,6 +699,7 @@ export async function recordCheckoutSession(
             organization: clientRow?.organization || fullName,
             firstName: null,
             lastName: null,
+            clientSourceId: stringOrNull(invoice.clientSourceId),
           },
           amountMinor: roundingMinor,
           currency,

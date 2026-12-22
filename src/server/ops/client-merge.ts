@@ -117,27 +117,31 @@ function rawIdJson(sourceId: string): string {
  */
 function moveClientAccess(ctx: OpContext, keep: ClientRow, dup: ClientRow): number {
   const changed = new Set<string>();
-  for (const table of ["users", "memberships"] as const) {
-    const rows = ctx.sqlite
-      .prepare(
-        `SELECT id, raw_json FROM "${table}"
-         WHERE json_valid(raw_json) AND json_type(raw_json, '$.clientAccess') = 'object'`,
-      )
-      .all() as Array<{ id: number; raw_json: string }>;
-    for (const row of rows) {
-      const raw = JSON.parse(row.raw_json) as Record<string, unknown>;
-      const next = remapClientAccess(
-        normalizeClientAccess(raw.clientAccess),
-        dup.sourceId,
-        keep.sourceId,
-      );
-      if (!next) continue;
-      ctx.sqlite
+  // A pending invite's cap (clientAccessCap: what its inviter could see) is remapped the same way,
+  // or an invite capped at "all except the duplicate" would see it once it's merged.
+  for (const key of ["clientAccess", "clientAccessCap"] as const) {
+    for (const table of ["users", "memberships"] as const) {
+      const rows = ctx.sqlite
         .prepare(
-          `UPDATE "${table}" SET raw_json = json_set(raw_json, '$.clientAccess', json(?)) WHERE id = ?`,
+          `SELECT id, raw_json FROM "${table}"
+           WHERE json_valid(raw_json) AND json_type(raw_json, '$.${key}') = 'object'`,
         )
-        .run(JSON.stringify(next), row.id);
-      changed.add(String(raw.email ?? `${table}:${row.id}`).toLowerCase());
+        .all() as Array<{ id: number; raw_json: string }>;
+      for (const row of rows) {
+        const raw = JSON.parse(row.raw_json) as Record<string, unknown>;
+        const next = remapClientAccess(
+          normalizeClientAccess(raw[key]),
+          dup.sourceId,
+          keep.sourceId,
+        );
+        if (!next) continue;
+        ctx.sqlite
+          .prepare(
+            `UPDATE "${table}" SET raw_json = json_set(raw_json, '$.${key}', json(?)) WHERE id = ?`,
+          )
+          .run(JSON.stringify(next), row.id);
+        changed.add(String(raw.email ?? `${table}:${row.id}`).toLowerCase());
+      }
     }
   }
   const teamDefault = remapClientAccess(

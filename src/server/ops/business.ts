@@ -27,6 +27,7 @@ import {
   updateBusinessProfile,
   writeSettingsSection,
 } from "../settings-store";
+import { assertBusinessEmailChangeAllowed } from "./settings";
 import { defineOp, OpError } from "./types";
 
 /** GET /api/business-profile: the BusinessProfile from settings, with neutral defaults. */
@@ -67,6 +68,7 @@ export const updateProfile = defineOp({
       throw new OpError(400, "Unknown currency code");
     if (body.timezone && !isValidTimezone(body.timezone))
       throw new OpError(400, "Unknown timezone");
+    assertBusinessEmailChangeAllowed(ctx, body.email);
     const profile = updateBusinessProfile(ctx.db, body as Record<string, string>);
     // Other businesses' menus list this one by name (#861).
     if (body.name) await ctx.services.identity.setBusinessName(profile.name);

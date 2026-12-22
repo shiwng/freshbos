@@ -41,8 +41,19 @@ import {
 } from "../repositories/resources";
 import { readSettings, writeSettingsSection } from "../settings-store";
 import { newId } from "../webhooks/webhooks";
-import { actorOf, asClientError, isoDateField, PathId, sessionOf } from "./domain-shared";
-import { assertClientRefsVisible, scopedExpensesSql } from "./record-scope";
+import {
+  actorOf,
+  asClientError,
+  isoDateField,
+  PathId,
+  sessionOf,
+  stringOrNull,
+} from "./domain-shared";
+import {
+  assertClientRefsVisible,
+  assertExpenseProjectAssigned,
+  scopedExpensesSql,
+} from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -435,6 +446,7 @@ export const create = defineOp({
   input: TripWriteSchema,
   run: async (ctx, input) => {
     assertClientRefsVisible(ctx, input);
+    assertExpenseProjectAssigned(ctx, input);
     const actor = actorOf(ctx);
     const sourceId = newId("trip");
     const categorySourceId = input.categorySourceId ?? defaultMileageCategory(ctx);
@@ -513,6 +525,7 @@ export const update = defineOp({
   run: async (ctx, { sourceId, body }) => {
     assertClientRefsVisible(ctx, body);
     const existing = findTrip(ctx, sourceId);
+    assertExpenseProjectAssigned(ctx, body, stringOrNull(existing.project_source_id));
     assertNotInvoiced(existing);
     const linked = existing.expense_source_id
       ? (ctx.sqlite

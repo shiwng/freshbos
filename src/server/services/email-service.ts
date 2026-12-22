@@ -334,6 +334,13 @@ function normalizeProvider(value: string | null): EmailProvider | null {
   return v === "smtp" || v === "cloudflare" || v === "resend" || v === "postmark" ? v : null;
 }
 
+/** Whether mail goes out from the business email: no EMAIL_FROM, SMTP_FROM or Settings → Email From address. */
+export function fromAddressIsBusinessEmail(db: DatabaseClient): boolean {
+  const settings = readSettings(db) as Record<string, any>;
+  const emails = isRecord(settings.emails) ? settings.emails : {};
+  return !(str(readEnv("EMAIL_FROM")) ?? str(readEnv("SMTP_FROM")) ?? str(emails.smtpFrom));
+}
+
 /** SMTP config from env (SMTP_*) first, then Settings → Email. Sender defaults to the business email. */
 export function resolveSmtpConfig(db: DatabaseClient): SmtpConfig {
   const settings = readSettings(db) as Record<string, any>;

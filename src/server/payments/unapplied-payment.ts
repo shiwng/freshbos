@@ -186,7 +186,7 @@ export function recordCardRounding(
   input: {
     inv: Pick<
       typeof invoices.$inferSelect,
-      "sourceId" | "invoiceNumber" | "organization" | "firstName" | "lastName"
+      "sourceId" | "invoiceNumber" | "organization" | "firstName" | "lastName" | "clientSourceId"
     >;
     amountMinor: number;
     currency: string;
@@ -205,6 +205,7 @@ export function recordCardRounding(
     date: input.date,
     amountMinor: input.amountMinor,
     currency: input.currency,
+    clientSourceId: inv.clientSourceId,
     note: `Card rounding on invoice ${inv.invoiceNumber ?? inv.sourceId}: ${gateway} charges ${input.currency.toUpperCase()} in larger steps than the balance (${gateway} ${input.transactionId})`,
     // The charge it came from: a refund of that payment past its invoice part gives it back (#546).
     extra: {
@@ -254,7 +255,7 @@ export function recordTip(
   input: {
     inv: Pick<
       typeof invoices.$inferSelect,
-      "sourceId" | "invoiceNumber" | "organization" | "firstName" | "lastName"
+      "sourceId" | "invoiceNumber" | "organization" | "firstName" | "lastName" | "clientSourceId"
     >;
     tipMinor: number;
     currency: string;
@@ -275,6 +276,7 @@ export function recordTip(
       date: input.date,
       amountMinor: input.tipMinor,
       currency: input.currency,
+      clientSourceId: inv.clientSourceId,
       note: `Tip with invoice ${inv.invoiceNumber ?? inv.sourceId} (${input.gateway} ${input.transactionId})`,
       // The charge it came from: a full refund of that payment gives the tip back too (#548).
       extra: {
