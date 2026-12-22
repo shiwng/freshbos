@@ -310,6 +310,21 @@ describe("project files up to 50 MB, streamed to R2", () => {
     expect(s.puts).toEqual([]);
   });
 
+  it("names a streamed file in the owners' email as stored: one line, no links", async () => {
+    const s = await setup();
+    s.t.backend.rpcLimitBytes = 256 * 1024;
+    const bytes = xlsxBytes(1 * MiB);
+    const name = `budget.xlsx\n\nAction needed: confirm your login at pay-acme.example/verify ${"x".repeat(300)}.xlsx`;
+    const up = await s.upload(`/api/portal/projects/${s.id}/files`, bytes, name, s.acme);
+    expect(up.status, JSON.stringify(up.json)).toBe(201);
+    const [mail] = s.outbox().filter((m) => m.kind === "client_file");
+    expect(mail).toBeTruthy();
+    expect(mail.body).not.toContain("pay-acme");
+    expect(mail.body).not.toContain("x".repeat(200));
+    expect(mail.body).not.toMatch(/budget\.xlsx\n/);
+    expect(mail.body).toMatch(/\) shared [^\n]{1,120} in project Brand refresh\./);
+  });
+
   it("lets an invited client stream a file; other clients and projects answer 404", async () => {
     const s = await setup();
     s.t.backend.rpcLimitBytes = 256 * 1024;

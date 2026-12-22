@@ -39,6 +39,7 @@ import {
   isEmailConfigured,
   resolveEmailTransportConfig,
 } from "../services/email-service";
+import { emailSafeName, inviteMessageHasLink } from "../services/email-text";
 import { getBusinessProfile } from "../settings-store";
 import {
   PORTAL_ACCESS_LEVELS,
@@ -74,149 +75,7 @@ const memberDto = (m: MemberRow) => ({
   access: m.access === "documents" ? ("documents" as const) : ("full" as const),
 });
 
-/** Common TLDs detected as bare web addresses when a personal message omits a scheme or path. */
-const BARE_LINK_TLDS = new Set([
-  "com",
-  "net",
-  "org",
-  "io",
-  "co",
-  "ai",
-  "app",
-  "dev",
-  "me",
-  "info",
-  "biz",
-  "xyz",
-  "site",
-  "online",
-  "store",
-  "shop",
-  "cloud",
-  "tech",
-  "link",
-  "click",
-  "page",
-  "pro",
-  "top",
-  "live",
-  "pay",
-  "bank",
-  "club",
-  "vip",
-  "icu",
-  "space",
-  "support",
-  "cfd",
-  "sbs",
-  "cyou",
-  "pw",
-  "ws",
-  "edu",
-  "gov",
-  "mil",
-  "int",
-  "example",
-  "invalid",
-  "test",
-  "us",
-  "uk",
-  "ca",
-  "au",
-  "de",
-  "fr",
-  "es",
-  "it",
-  "nl",
-  "eu",
-  "ch",
-  "se",
-  "no",
-  "dk",
-  "fi",
-  "jp",
-  "cn",
-  "in",
-  "br",
-  "ru",
-  "pl",
-  "be",
-  "at",
-  "nz",
-  "sg",
-  "hk",
-  "kr",
-  "mx",
-  "za",
-  "ly",
-  "to",
-  "cc",
-  "tv",
-  "gg",
-  "tk",
-  "ml",
-  "ga",
-  "cf",
-  "gq",
-  "sh",
-  "is",
-  "rs",
-  "ua",
-  "cz",
-  "ie",
-  "pt",
-  "gr",
-  "ro",
-  "hr",
-  "ee",
-  "il",
-  "tr",
-  "id",
-  "vn",
-  "th",
-  "ph",
-  "my",
-  "tw",
-  "ar",
-  "cl",
-  "pe",
-]);
-
-/**
- * True when a client-authored invite note contains a URL or link-like web address (scheme,
- * protocol-relative link, `www.`, domain or IP address with path, or bare domain). Leaves ordinary
- * prose, abbreviations (`e.g.`), decimals (`$10.50`, `v2.0`), file names (`invoices.zip`) and email
- * addresses alone.
- */
-export function inviteMessageHasLink(value: string | null | undefined): boolean {
-  if (!value) return false;
-  if (/\b[a-z][a-z0-9+.-]{1,15}:\/\//i.test(value)) return true;
-  if (/\b(?:mailto|tel|sms|javascript|data|vbscript|file):/i.test(value)) return true;
-  if (/(?:^|[\s(<[{"'])\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(value)) return true;
-  if (/(?:^|[\s(<[{"'])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+/i.test(value)) return true;
-  // An @ in front (`@example.com/pay`) is still a link; after a name (`ap@example.com`) it's an email.
-  if (/(?<![\w.-]|[\w.%+-]@)\b(?:[a-z0-9-]+\.)+[a-z]{2,24}\/[^\s]*/i.test(value)) return true;
-  if (/(?<![\w.-])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\/[^\s]*/.test(value)) return true;
-  const bareDomain = /(?<![@\w.-])\b((?:[a-z0-9-]+\.)+(xn--[a-z0-9-]+|[a-z]{2,24}))\b/gi;
-  for (const match of value.matchAll(bareDomain)) {
-    const full = match[1];
-    const tld = match[2];
-    const lowerTld = tld.toLowerCase();
-    if (!lowerTld.startsWith("xn--") && !BARE_LINK_TLDS.has(lowerTld)) continue;
-    // Avoid flagging a missing space after a period like "Done.To confirm" on a 2-letter TLD.
-    const labels = full.split(".");
-    if (
-      labels.length === 2 &&
-      tld.length === 2 &&
-      tld !== lowerTld &&
-      full !== full.toUpperCase()
-    ) {
-      continue;
-    }
-    return true;
-  }
-  return false;
-}
+export { inviteMessageHasLink } from "../services/email-text";
 
 /**
  * The personal message as plain text: control characters (bar new lines) removed, blank-line runs
@@ -326,14 +185,18 @@ export const portalTeamInvite = defineOp({
       throw new OpError(400, "Team member email addresses can't be invited to a client account.", {
         code: "team_member_email",
       });
-    const name =
-      (
-        input.name?.trim() ||
-        [input.firstName, input.lastName]
-          .map((n) => n?.trim())
-          .filter(Boolean)
-          .join(" ")
-      ).slice(0, 120) || null;
+    // The name opens the email sent from the business's address: one line, and never a link.
+    const typedName =
+      input.name?.trim() ||
+      [input.firstName, input.lastName]
+        .map((n) => n?.trim())
+        .filter(Boolean)
+        .join(" ");
+    const name = emailSafeName(typedName);
+    if (typedName && !name && inviteMessageHasLink(typedName))
+      throw new OpError(400, "Names cannot include links or web addresses.", {
+        code: "name_has_link",
+      });
     const access = input.access === "documents" ? "documents" : "full";
     const personalMessage = cleanInviteMessage(input.message);
     if (personalMessage && inviteMessageHasLink(personalMessage))
@@ -378,7 +241,9 @@ export const portalTeamInvite = defineOp({
       .run();
 
     const businessName = getBusinessProfile(ctx.db).name || APP_NAME;
-    const clientName = clientDisplayName(client);
+    // The client's name may be what a stranger typed when buying through a checkout link: one line
+    // without links, else the holder's own address, which the invite already names.
+    const clientName = emailSafeName(clientDisplayName(client)) ?? session.email;
     const t = localeTranslator(clientDocumentLocale(ctx.db, client.sourceId));
     const { token } = createClientPortalLinkToken(
       ctx.sqlite,

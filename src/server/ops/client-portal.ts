@@ -31,11 +31,13 @@ import {
   clients,
   creditNotes,
   estimates,
+  files,
   invoices,
   payments,
   sentEmails,
 } from "../../db/schema";
 import { defaultClientEmail, localeTranslator } from "../../shared/document-i18n";
+import { emailSafeName } from "../services/email-text";
 import {
   appendSignature,
   fillEmailTemplate,
@@ -379,7 +381,13 @@ export const requestLink = defineOp({
     const linkText =
       links.length === 1
         ? links[0].url
-        : links.map((l) => `${clientDisplayName(l.client)}:\n${l.url}`).join("\n\n");
+        : // A client's name can be what a buyer typed at a checkout link: one line, no links, or
+          // just the link's number.
+          links
+            .map(
+              (l, i) => `${emailSafeName(clientDisplayName(l.client)) ?? `${i + 1}.`}:\n${l.url}`,
+            )
+            .join("\n\n");
     // In the (first) client's language, like the documents they're sent.
     const t = localeTranslator(clientDocumentLocale(ctx.db, links[0].client.sourceId));
     const body = [
@@ -943,10 +951,17 @@ export const portalProjectFileUploadFinish = defineOp({
       uploadedByClient: client.sourceId,
       uploadedByEmail: session.email,
     });
+    // The name as stored (displayFilename: one line, at most 120 characters), as the one-call
+    // upload passes it, not the raw name the browser sent.
+    const stored = ctx.db
+      .select({ originalFilename: files.originalFilename })
+      .from(files)
+      .where(eq(files.sourceId, fileSourceId))
+      .get();
     clientFileAdded(
       ctx,
       { client, session, project },
-      { sourceId: fileSourceId, filename: input.filename },
+      { sourceId: fileSourceId, filename: stored?.originalFilename || "" },
       forPost,
     );
     ctx.setStatus(201);

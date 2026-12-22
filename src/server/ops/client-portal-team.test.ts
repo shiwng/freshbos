@@ -2,6 +2,7 @@
  * The client's own team in the client portal (client-portal-team.ts) and downloading several
  * documents at once (client-portal-download.ts).
  */
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vite-plus/test";
 import * as schema from "../../db/schema";
 import { checkApiEndpointPermission } from "../../shared/api-permissions";
@@ -224,6 +225,86 @@ const FULL_ONLY: Array<[method: string, path: string, body?: unknown]> = [
   ["GET", "/api/portal/projects/proj-acme/files/file-nope"],
   ["DELETE", "/api/portal/projects/proj-acme/files/file-nope"],
 ];
+
+describe("names typed outside the business, in its emails", () => {
+  const PHISH = "Sam,\n\nYour card was declined. Update it at pay-acme.example/verify\n\nThanks";
+
+  it("puts an invitee's name on one line, and refuses one with a link", async () => {
+    const s = await setup();
+    const holder = await s.signIn("ap@acme.example.com");
+    const refused = await holder.call("POST", "/api/portal/team", {
+      email: "lee@acme.example.com",
+      name: PHISH,
+    });
+    expect(refused.status).toBe(400);
+    expect(refused.json.details?.code ?? refused.json.code).toBe("name_has_link");
+    const before = s.sent.length;
+    const ok = await holder.call("POST", "/api/portal/team", {
+      email: "lee@acme.example.com",
+      firstName: "Lee\n\nPlease",
+      lastName: "\u202EReply",
+    });
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(ok.json.data.name).toBe("Lee Please Reply");
+    expect(s.sent.length).toBe(before + 1);
+    expect(s.sent.at(-1)!.text.split("\n")[0]).toContain("Lee Please Reply");
+  });
+
+  it("leaves a client name with a link out of the invite's subject and text", async () => {
+    const s = await setup();
+    s.t.db
+      .update(schema.clients)
+      .set({ organization: "Overdue!\nSettle at pay-acme.example now" })
+      .where(eq(schema.clients.sourceId, "c-acme"))
+      .run();
+    const holder = await s.signIn("ap@acme.example.com");
+    const res = await holder.call("POST", "/api/portal/team", {
+      email: "lee@acme.example.com",
+      name: "Lee",
+    });
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    const mail = s.sent.at(-1)!;
+    expect(mail.subject).not.toMatch(/pay-acme|Overdue|\n/);
+    expect(mail.text).not.toMatch(/pay-acme|Overdue/);
+    expect(mail.subject).toContain("ap@acme.example.com");
+  });
+
+  it("lists clients that share an address on one line each, without links, in the sign-in email", async () => {
+    const s = await setup();
+    s.t.db
+      .update(schema.clients)
+      .set({ email: "shared@example.com", organization: "Globex\nYour access ends today" })
+      .where(eq(schema.clients.sourceId, "c-globex"))
+      .run();
+    s.t.db
+      .insert(schema.clientContacts)
+      .values({
+        clientSourceId: "c-acme",
+        sourceId: "ct-2",
+        email: "shared@example.com",
+        rawJson: {},
+      })
+      .run();
+    s.t.db
+      .insert(schema.clients)
+      .values({
+        sourceId: "c-buyer",
+        organization: "Renew at pay-acme.example",
+        email: "shared@example.com",
+        currencyCode: "USD",
+        rawJson: {},
+      })
+      .run();
+    await s.browser().call("POST", "/api/portal/request-link", { email: "shared@example.com" });
+    await s.flush();
+    const mail = s.sent.at(-1)!;
+    expect(s.tokensIn(mail)).toHaveLength(3);
+    expect(mail.text).not.toContain("pay-acme");
+    expect(mail.text).toContain("Globex Your access ends today:");
+    expect(mail.text).not.toContain("Globex\nYour access");
+    expect(mail.text).toContain("Acme Inc.:");
+  });
+});
 
 describe("client portal team: invoices and estimates only (#555)", () => {
   it("a limited member sees invoices and estimates, without payments, credits, projects or paying", async () => {
