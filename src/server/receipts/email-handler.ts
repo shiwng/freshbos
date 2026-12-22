@@ -44,15 +44,16 @@ export type ReceiptEmailDeps = {
 
 /**
  * The one address in the `From:` header, or null when there is none, the header appears more than
- * once, or it lists several addresses (DMARC checks one domain, so the rest would be unchecked).
+ * once, it lists several addresses (DMARC checks one domain, so the rest would be unchecked), or it
+ * uses group syntax (`Name: a@example.com;`), which mail parsers read differently.
  */
 export function singleFromAddress(headers: Email["headers"]): string | null {
   const from = headers.filter((h) => h.key === "from");
   if (from.length !== 1) return null;
   const parsed = addressParser(from[0].value);
-  const addresses = parsed.flatMap((a) => ("group" in a && a.group ? a.group : [a]));
-  if (addresses.length !== 1) return null;
-  return normalizeAddress(addresses[0].address) || null;
+  if (parsed.length !== 1 || ("group" in parsed[0] && parsed[0].group)) return null;
+  const address = "address" in parsed[0] ? parsed[0].address : undefined;
+  return normalizeAddress(address) || null;
 }
 
 /**
@@ -79,14 +80,14 @@ function bytesOf(content: ArrayBuffer | Uint8Array | string): Uint8Array {
   return content instanceof Uint8Array ? content : new Uint8Array(content);
 }
 
-/** The parsed message in the shape the Durable Object takes, or a reason to refuse it. */
-export function toInboundReceipt(
-  parsed: Email,
-  envelopeFrom: string,
-): InboundReceiptEmail | { reject: string } {
-  const header = parsed.from && "address" in parsed.from ? parsed.from.address : undefined;
-  const from = normalizeAddress(header || envelopeFrom);
-  if (!from) return { reject: "Missing sender address." };
+/**
+ * The parsed message in the shape the Durable Object takes, or a reason to refuse it. The sender is
+ * the one `From:` address, the one DMARC was checked for: never the envelope sender, which nothing
+ * checks.
+ */
+export function toInboundReceipt(parsed: Email): InboundReceiptEmail | { reject: string } {
+  const from = singleFromAddress(parsed.headers);
+  if (!from) return { reject: "Send each receipt from one address." };
   const attachments = parsed.attachments
     .filter((a) => !a.related)
     .map((a) => ({ filename: (a.filename ?? "receipt").slice(0, 200), bytes: bytesOf(a.content) }))
@@ -139,11 +140,7 @@ export async function handleReceiptEmail(
       );
       return;
     }
-    if (parsed.headers.some((h) => h.key === "from") && !singleFromAddress(parsed.headers)) {
-      message.setReject("Send each receipt from one address.");
-      return;
-    }
-    const inbound = toInboundReceipt(parsed, message.from);
+    const inbound = toInboundReceipt(parsed);
     if ("reject" in inbound) {
       message.setReject(inbound.reject);
       return;

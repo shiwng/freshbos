@@ -374,6 +374,30 @@ describe("receipts emailed in", () => {
         message(mime({ fromHeaders: ["From: sam@example.com, jane.roe@example.org"] })),
         { deliver, skipDmarc: true },
       ],
+      // Group syntax: DMARC passes for the outsider's domain, and the envelope names a member.
+      [
+        "group From",
+        message(
+          mime({
+            fromHeaders: ["From: Receipts: jane.roe@example.org;"],
+            auth: CF_AUTH.replace("header.from=example.com", "header.from=example.org"),
+          }),
+          { from: "sam@example.com" },
+        ),
+        { deliver },
+      ],
+      [
+        "group From, DMARC skipped",
+        message(mime({ fromHeaders: ["From: Receipts: sam@example.com;"] }), {
+          from: "sam@example.com",
+        }),
+        { deliver, skipDmarc: true },
+      ],
+      [
+        "no From header",
+        message(mime({ fromHeaders: [] }), { from: "sam@example.com" }),
+        { deliver, skipDmarc: true },
+      ],
       [
         "two From headers",
         message(mime({ fromHeaders: ["From: sam@example.com", "From: jane.roe@example.org"] })),
