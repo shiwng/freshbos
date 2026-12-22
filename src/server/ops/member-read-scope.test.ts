@@ -428,3 +428,139 @@ describe("a project's discussion and invoice", () => {
     expect(toGlobex()).toHaveLength(1);
   });
 });
+
+describe("side paths a member's role and scope still cover", () => {
+  /** An employee given Invoices and Create Invoices, but still only their own time. */
+  const ownTimeInvoicer = () =>
+    member("employee", {
+      assignedProjectIds: ["p-1"],
+      customPermissions: { modules: { invoices: true }, capabilities: { canCreateInvoices: true } },
+    });
+
+  it("doesn't preview a project's invoice, with teammates' time, for a member who sees only their own time", async () => {
+    const teammate = member("employee", { assignedProjectIds: ["p-1"] });
+    project("p-1");
+    time("t-1", "p-1", teammate.id, "90");
+    const own = ownTimeInvoicer();
+    const path = "/api/resources/projects/p-1/actions/generate_invoice";
+    const body = { preview: true, format: "detailed", currencyCode: "USD" };
+    const res = await call(own.cookie, "POST", path, body);
+    expect(res.status).toBe(403);
+    expect(JSON.stringify(res.json)).not.toContain("Homepage layout");
+    // A manager (everyone's time) still invoices the project.
+    const manager = member("manager");
+    expect((await call(manager.cookie, "POST", path, body)).status).toBe(200);
+  });
+
+  it("doesn't let that member move an unbilled-time template's next date (the scheduler would invoice everyone's time)", async () => {
+    project("p-1");
+    const own = ownTimeInvoicer();
+    const made = await call(ownerCookie, "POST", "/api/resources/recurringProfiles", {
+      clientSourceId: "c-acme",
+      nextDate: "2999-01-01",
+      amount: 10,
+      unbilled: { time: true },
+    });
+    expect(made.status, JSON.stringify(made.json)).toBe(201);
+    const id = made.json.data.sourceId as string;
+    const today = new Date().toISOString().slice(0, 10);
+    const res = await call(own.cookie, "PUT", `/api/resources/recurringProfiles/${id}`, {
+      nextDate: today,
+    });
+    expect(res.status).toBe(403);
+    const row = t.db
+      .select()
+      .from(schema.recurringProfiles)
+      .where(eq(schema.recurringProfiles.sourceId, id))
+      .get();
+    expect(String(row?.nextDate ?? "").slice(0, 10)).not.toBe(today);
+    // The owner still may.
+    expect(
+      (
+        await call(ownerCookie, "PUT", `/api/resources/recurringProfiles/${id}`, {
+          nextDate: today,
+        })
+      ).status,
+    ).toBe(200);
+  });
+
+  it("leaves a project's expenses out of its invoice for a manager whose Expenses module is off", async () => {
+    project("p-1");
+    t.db
+      .insert(schema.expenses)
+      .values({
+        sourceId: "x-1",
+        projectSourceId: "p-1",
+        clientSourceId: "c-acme",
+        vendor: "Office Supply Co.",
+        amount: "50.00",
+        currencyCode: "USD",
+        date: "2026-03-02",
+        billable: true,
+        rawJson: {},
+      } as typeof schema.expenses.$inferInsert)
+      .run();
+    time("t-1", "p-1", "someone");
+    const body = { preview: true, format: "detailed", currencyCode: "USD", includeExpenses: true };
+    const path = "/api/resources/projects/p-1/actions/generate_invoice";
+    const asOwner = await call(ownerCookie, "POST", path, body);
+    expect(JSON.stringify(asOwner.json)).toContain("Office Supply Co.");
+    const noExpenses = member("manager", { customPermissions: { modules: { expenses: false } } });
+    const res = await call(noExpenses.cookie, "POST", path, body);
+    expect(res.status, JSON.stringify(res.json)).toBe(200);
+    expect(JSON.stringify(res.json)).not.toContain("Office Supply Co.");
+  });
+
+  it("puts recurring expenses and saved receipts only on projects the member is assigned to", async () => {
+    project("p-1");
+    project("p-2", { title: "Other work" });
+    const eve = member("employee", { assignedProjectIds: ["p-1"] });
+    const template = { vendor: "Hosting Co.", amount: 25, billable: true };
+    const refused = await call(eve.cookie, "POST", "/api/expenses/recurring", {
+      frequency: "m",
+      nextDate: "2031-02-01",
+      template: { ...template, projectSourceId: "p-2" },
+    });
+    expect(refused.status).toBe(404);
+    const mine = await call(eve.cookie, "POST", "/api/expenses/recurring", {
+      frequency: "m",
+      nextDate: "2031-02-01",
+      template: { ...template, projectSourceId: "p-1" },
+    });
+    expect(mine.status, JSON.stringify(mine.json)).toBe(201);
+    const moved = await call(
+      eve.cookie,
+      "PUT",
+      `/api/expenses/recurring/${mine.json.data.sourceId}`,
+      {
+        template: { ...template, projectSourceId: "p-2" },
+      },
+    );
+    expect(moved.status).toBe(404);
+
+    t.sqlite
+      .prepare(
+        `INSERT INTO expense_drafts (source_id, staff_source_id, file_source_id, fields_json, review_json, created_at)
+         VALUES ('expense-draft:9', ?, NULL, ?, '{}', '2026-03-02T00:00:00Z')`,
+      )
+      .run(
+        eve.id,
+        JSON.stringify({
+          vendor: "Paper Co.",
+          amount: "12.00",
+          date: "2026-03-02",
+          currencyCode: "USD",
+        }),
+      );
+    const draft = await call(
+      eve.cookie,
+      "POST",
+      `/api/expenses/drafts/${encodeURIComponent("expense-draft:9")}`,
+      { projectSourceId: "p-2", billable: true },
+    );
+    expect(draft.status).toBe(404);
+    expect(
+      t.db.select().from(schema.expenses).where(eq(schema.expenses.projectSourceId, "p-2")).all(),
+    ).toHaveLength(0);
+  });
+});

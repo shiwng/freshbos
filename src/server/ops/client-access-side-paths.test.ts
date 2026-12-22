@@ -267,6 +267,19 @@ describe("Client Access on side paths", () => {
     await as("owner", "DELETE", `/api/banking/reconciliations/${recId}`);
   });
 
+  it("the answer to a save of a bank transaction doesn't name a hidden client either", async () => {
+    const saved = await as("alex", "PUT", "/api/resources/bankTransactions/tx-pay", {
+      description: "dep",
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    expect(saved.json.data.description).toBe("dep");
+    expect(JSON.stringify(saved.json)).not.toContain("Initech");
+    const byOwner = await as("owner", "PUT", "/api/resources/bankTransactions/tx-pay", {
+      description: "deposit",
+    });
+    expect(JSON.stringify(byOwner.json)).toContain("Initech");
+  });
+
   it("a duplicate suggestion doesn't show a hidden client's expense", async () => {
     const row = async (who: string) => {
       const res = await as(who, "GET", "/api/banking/transactions/list?connection=acct-1");

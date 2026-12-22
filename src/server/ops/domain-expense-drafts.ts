@@ -21,7 +21,12 @@ import { assertTransactionUnlocked } from "../repositories/lock-date";
 import { asClientError, PathId } from "./domain-shared";
 import { ExpenseWriteSchema } from "./domain-expenses";
 import { assertReceiptAllowed } from "./domain-files";
-import { assertClientRefsVisible, ownExpensesSql, scopedExpensesSql } from "./record-scope";
+import {
+  assertClientRefsVisible,
+  assertExpenseProjectAssigned,
+  ownExpensesSql,
+  scopedExpensesSql,
+} from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -143,6 +148,7 @@ export const save = defineOp({
         : {}),
     };
     assertClientRefsVisible(ctx, fields);
+    assertExpenseProjectAssigned(ctx, fields);
     // The draft's own receipt came with it; one picked instead must be the member's to use.
     assertReceiptAllowed(ctx, body);
     const actor = {

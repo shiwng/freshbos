@@ -18,7 +18,7 @@ import {
   editConflictMessage,
   recordVersion,
 } from "../../shared/record-version";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { diffValues } from "../../shared/audit-changes";
 import {
@@ -250,17 +250,25 @@ function assertExpenseCategoryPostingAllowed(
 ): void {
   const accountIn =
     body.accountSourceId !== undefined ? body.accountSourceId : body.account_source_id;
-  const cogsIn = body.isCogs !== undefined ? body.isCogs : body.is_cogs;
+  // Read exactly as the write reads them (repositories/resources.ts: mappedAccountFromBody and
+  // `isCogs ?? is_cogs`), so a null first alias can't hide the second.
+  const cogsIn = body.isCogs ?? body.is_cogs;
   let cogsBefore = Boolean(existing?.isCogs);
   if (!existing) {
     // A new category is COGS when its parent is, unless the body says otherwise.
-    const parentId = stringOrNull(body.parentSourceId ?? body.parentid);
+    const parentId = stringOrNull(body.parentSourceId ?? body.parentid)?.trim() || null;
     cogsBefore = parentId
       ? Boolean(
           ctx.db
             .select({ isCogs: expenseCategories.isCogs })
             .from(expenseCategories)
-            .where(eq(expenseCategories.sourceId, parentId))
+            .where(
+              and(
+                eq(expenseCategories.sourceId, parentId),
+                // As the write does: a deleted parent passes nothing on.
+                sql`coalesce(${expenseCategories.visibilityState}, 0) <> 1`,
+              ),
+            )
             .get()?.isCogs,
         )
       : false;
@@ -308,8 +316,10 @@ export const ListResourcesInput = z.object({
  */
 function shownRows<T>(ctx: OpContext, resource: string, data: T): T {
   if (resource === "bankTransactions") {
+    // A list's rows already carry the match as the member may see it (listResources' visibleMatch);
+    // a single record (get, or the answer to a save or an action) is checked here.
     if (Array.isArray(data)) return data.map((r) => withoutHiddenSuggestion(ctx, r)) as T;
-    return withoutHiddenSuggestion(ctx, data);
+    return withoutHiddenSuggestion(ctx, visibleBankMatch(ctx, resource, data));
   }
   if (resource !== "sentEmails") return scopeClientBalances(ctx, resource, data);
   if (Array.isArray(data)) return data.map((r) => visibleSentEmail(ctx, r)) as T;
@@ -447,7 +457,7 @@ function resolvedLookupFor(
 
 /** A bank transaction's match label, as Client Access lets the member see it. */
 function visibleBankMatch<T>(ctx: OpContext, resource: string, data: T): T {
-  if (resource !== "bankTransactions" || !ctx.session) return data;
+  if (resource !== "bankTransactions" || !ctx.session || !isRecord(data)) return data;
   const row = data as Record<string, unknown>;
   if (!row.matchLabel) return data;
   const tx = ctx.db
@@ -473,7 +483,7 @@ export const get = defineOp({
     if (!data) throw new OpError(404, "Not found");
     assertVisible(ctx, name, data);
     // Members without Invoices don't see a client's balances (#681).
-    const shown = shownRows(ctx, name, visibleBankMatch(ctx, name, data));
+    const shown = shownRows(ctx, name, data);
     const raw =
       (shown as Record<string, unknown>).rawJson ??
       getRawSourceRecord(db, name, sourceId)?.rawJson ??
@@ -1238,12 +1248,12 @@ async function updateResource(ctx: OpContext, input: z.infer<typeof UpdateResour
     assertRecurringAutoBillAllowed(ctx, resource, body, existingRecord);
     const nextUnbilled = unwrapBody(body, resource).unbilled;
     const savedRaw = isRecord(existingRecord.rawJson) ? existingRecord.rawJson : {};
-    if (
-      nextUnbilled !== undefined &&
-      JSON.stringify(normalizeUnbilledOption(nextUnbilled)) !==
-        JSON.stringify(normalizeUnbilledOption(savedRaw.unbilled))
-    )
-      assertTemplateUnbilledAllowed(ctx, nextUnbilled);
+    // Any change to a template that keeps an unbilled line (its next date, schedule, client, …)
+    // decides when and whose time and expenses get invoiced and marked billed, like generate_now.
+    assertTemplateUnbilledAllowed(
+      ctx,
+      nextUnbilled !== undefined ? nextUnbilled : savedRaw.unbilled,
+    );
   }
   if (resource === "clients" || resource === "clientContacts")
     assertPortalRestrictionLiftAllowed(ctx, resource, body);
@@ -1799,6 +1809,11 @@ export const action = defineOp({
     let body = stripProtectedKeys(input.body, resource);
     let expenseCounts: { expensesAdded: number; expensesOtherCurrency: number } | null = null;
     if (input.action === "generate_invoice" && resource === "projects") {
+      // A project's invoice (and its preview) holds everyone's unbilled time on it: notes, hours
+      // and rates. Like invoicing time across entries, that needs access to everyone's time; a
+      // project manager without Invoices gets only the totals (below).
+      if (!asManager && scopeOf(ctx).timeEntries !== "all")
+        throw new OpError(403, "Invoicing a project's time needs access to everyone's time");
       assertClientRefsVisible(ctx, body, { resource });
       const prepared = projectInvoiceBody(ctx, input.sourceId, body, asManager);
       body = prepared.body;
@@ -1955,9 +1970,17 @@ export const action = defineOp({
     }
     if (input.action === "convert_to_project")
       return convertEstimateToProject(ctx, input.sourceId, body);
-    if (input.action === "generate_now") {
+    if (
+      isRecurringResource(resource) &&
+      (input.action === "generate_now" ||
+        input.action === "duplicate" ||
+        RESTORE_ACTIONS.has(input.action))
+    ) {
+      // Running, copying or bringing back a template with an unbilled line invoices everyone's time.
       const templateRaw = (existing as Record<string, unknown> | undefined)?.rawJson;
       assertTemplateUnbilledAllowed(ctx, isRecord(templateRaw) ? templateRaw.unbilled : null);
+    }
+    if (input.action === "generate_now") {
       if (
         Boolean((existing as Record<string, unknown> | undefined)?.autoBill) &&
         !isOwnerOrAdmin(ctx)
@@ -2218,7 +2241,10 @@ export const action = defineOp({
     }
     // An archived or restored client comes back without its balances for members without
     // Invoices (#681), as GET sends it.
-    if (resource === "clients" && isRecord((result as { data?: unknown }).data))
+    if (
+      (resource === "clients" || resource === "bankTransactions") &&
+      isRecord((result as { data?: unknown }).data)
+    )
       return {
         ...result,
         data: shownRows(ctx, resource, (result as { data: Record<string, unknown> }).data),

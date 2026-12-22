@@ -14,7 +14,12 @@ import { businessToday, loadReportBusinessInfo } from "../repositories/business-
 import { actorOf, isoDateField, PathId, stringOrNull } from "./domain-shared";
 import { hasDuplicateTax } from "../repositories/validation";
 import { ExpenseWriteSchema } from "./domain-expenses";
-import { assertClientRefsVisible, clientFilterOf, ownExpensesSql } from "./record-scope";
+import {
+  assertClientRefsVisible,
+  assertExpenseProjectAssigned,
+  clientFilterOf,
+  ownExpensesSql,
+} from "./record-scope";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 import { moneyAmountProblem } from "../../shared/money";
@@ -81,9 +86,11 @@ export const UpdateRecurringExpenseInput = z.object({
 type Template = z.infer<typeof RecurringExpenseTemplateSchema>;
 
 /** Checks the expense a template will create, so problems show now rather than on the run date. */
-function checkTemplate(ctx: OpContext, template: Template): void {
+function checkTemplate(ctx: OpContext, template: Template, currentProject?: string | null): void {
   // Each expense it makes carries the template's client and project.
   assertClientRefsVisible(ctx, template as Record<string, unknown>);
+  // A member on assigned projects only puts expenses on those, as with a single expense.
+  assertExpenseProjectAssigned(ctx, template as Record<string, unknown>, currentProject);
   const amount = Number(template.amount);
   if (template.amount === undefined || template.amount === "" || !Number.isFinite(amount))
     throw new OpError(400, "Enter the expense amount");
@@ -276,7 +283,13 @@ export const update = defineOp({
   input: UpdateRecurringExpenseInput,
   run: (ctx, { sourceId, body }) => {
     const current = findTemplate(ctx, sourceId);
-    if (body.template) checkTemplate(ctx, body.template);
+    const was = (current.template ?? {}) as Record<string, unknown>;
+    if (body.template)
+      checkTemplate(
+        ctx,
+        body.template,
+        stringOrNull(was.projectSourceId ?? was.project_source_id)?.trim() || null,
+      );
     const set: Partial<typeof recurringExpenses.$inferInsert> = {
       updatedAt: new Date().toISOString(),
     };

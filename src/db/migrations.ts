@@ -2101,6 +2101,37 @@ export const MIGRATIONS: Migration[] = [
           AND ${invoiceOf} IS NOT NULL
           AND ${clientOf} IS NOT NULL
       `);
+      // Tips booked before v0.7.3 kept no invoice id, only its number in the note ("Tip with
+      // invoice 0042 (Stripe ch_…)"; Card Rounding: "Card rounding on invoice 0042: …"). Matched
+      // on that number only when exactly one invoice has it.
+      const rows = db
+        .prepare(
+          `SELECT id, category_name, note FROM other_incomes
+           WHERE (client_source_id IS NULL OR client_source_id = '')
+             AND category_name IN ('Tips', 'Card Rounding') AND note IS NOT NULL`,
+        )
+        .all() as Array<{ id: number; category_name: string; note: string }>;
+      const find = db.prepare(
+        `SELECT client_source_id FROM invoices
+         WHERE invoice_number = ? OR ((invoice_number IS NULL OR invoice_number = '') AND source_id = ?)
+         LIMIT 2`,
+      );
+      const set = db.prepare(
+        `UPDATE other_incomes SET client_source_id = ?,
+           raw_json = CASE WHEN json_valid(raw_json) THEN json_set(raw_json, '$.clientid', ?) ELSE raw_json END
+         WHERE id = ?`,
+      );
+      for (const row of rows) {
+        const match =
+          row.category_name === "Tips"
+            ? /^Tip with invoice (.+?) \(/.exec(row.note)
+            : /^Card rounding on invoice (.+?): /.exec(row.note);
+        const number = match?.[1]?.trim();
+        if (!number) continue;
+        const invoices = find.all(number, number) as Array<{ client_source_id: string | null }>;
+        const client = invoices.length === 1 ? invoices[0]!.client_source_id : null;
+        if (client) set.run(client, client, row.id);
+      }
     },
   },
 ];

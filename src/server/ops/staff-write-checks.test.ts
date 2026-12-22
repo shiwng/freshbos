@@ -486,6 +486,36 @@ describe("expense categories' ledger accounts", () => {
         })
       ).status,
     ).toBe(403);
+    // A null first alias doesn't hide the second: the write reads `isCogs ?? is_cogs`.
+    expect((await as("ed").request("PUT", path, { isCogs: null, is_cogs: true })).status).toBe(403);
+    expect(
+      (
+        await as("ed").request("POST", "/api/resources/expenseCategories", {
+          category: "Freight Two",
+          isCogs: null,
+          is_cogs: true,
+        })
+      ).status,
+    ).toBe(403);
+    // Nor does a deleted COGS parent: a new category under it isn't COGS unless it says so.
+    const cogsParent = await as("owner").request("POST", "/api/resources/expenseCategories", {
+      category: "Materials",
+      isCogs: true,
+    });
+    expect(cogsParent.status, JSON.stringify(cogsParent.json)).toBe(201);
+    const parentId = cogsParent.json.data.sourceId as string;
+    expect(
+      (await as("owner").request("DELETE", `/api/resources/expenseCategories/${parentId}`)).status,
+    ).toBe(200);
+    expect(
+      (
+        await as("ed").request("POST", "/api/resources/expenseCategories", {
+          category: "Lumber",
+          parentSourceId: parentId,
+          isCogs: true,
+        })
+      ).status,
+    ).toBe(403);
     const renamed = await as("ed").request("PUT", path, { category: "Trips" });
     expect(renamed.status, JSON.stringify(renamed.json)).toBe(200);
     const row = t.db

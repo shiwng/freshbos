@@ -459,6 +459,49 @@ describe("Client Access leftovers", () => {
     expect(old?.clientSourceId).toBe("c-acme");
   });
 
+  it("migration 64 fills in tips booked before v0.7.3 from the invoice number in the note, when it's unique", async () => {
+    const { t } = await setup();
+    // Two invoices share the number 0077 (another one's leftover), so a tip naming it stays as is.
+    for (const [sourceId, invoiceNumber, clientSourceId] of [
+      ["inv-77a", "0077", "c-acme"],
+      ["inv-77b", "0077", "c-globex"],
+    ])
+      t.db
+        .insert(schema.invoices)
+        .values({ sourceId, invoiceNumber, clientSourceId, rawJson: {} } as never)
+        .run();
+    const oldTip = (sourceId: string, note: string, categoryName = "Tips") =>
+      t.db
+        .insert(schema.otherIncomes)
+        .values({
+          sourceId,
+          clientSourceId: null,
+          categoryName,
+          note,
+          date: "2025-06-04",
+          amount: "5.00",
+          currencyCode: "USD",
+          rawJson: { tip: { gateway: "Stripe", transaction_id: "ch_old" }, clientid: null },
+        })
+        .run();
+    oldTip("9101", "Tip with invoice 0042 (Stripe ch_old)");
+    oldTip("9102", "Tip with invoice 0077 (Stripe ch_old)");
+    oldTip(
+      "9103",
+      "Card rounding on invoice 0042: Stripe charges USD in larger steps",
+      "Card Rounding",
+    );
+    oldTip("9104", "Tip with invoice 9999 (Stripe ch_old)");
+    MIGRATIONS.find((m) => m.id === 64)!.up(t.sqlite as never);
+    const clientOf = (id: string) =>
+      t.db.select().from(schema.otherIncomes).where(eq(schema.otherIncomes.sourceId, id)).get();
+    expect(clientOf("9101")?.clientSourceId).toBe("c-acme");
+    expect((clientOf("9101")!.rawJson as Record<string, unknown>).clientid).toBe("c-acme");
+    expect(clientOf("9102")?.clientSourceId).toBeNull();
+    expect(clientOf("9103")?.clientSourceId).toBe("c-acme");
+    expect(clientOf("9104")?.clientSourceId).toBeNull();
+  });
+
   it("an expense with only a hidden client's project is hidden from the expense list", async () => {
     const { t, ownerCookie, member, as } = await setup();
     const project = await as(ownerCookie, "POST", "/api/resources/projects", {

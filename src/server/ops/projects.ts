@@ -431,8 +431,16 @@ export function projectInvoiceBody(
         includeExpenses: true,
       }
     : { ...body };
-  if (!out.includeExpenses) return { body: out, expensesAdded: 0, expensesOtherCurrency: 0 };
+  // The project's expenses (vendor, date, notes) only for members whose modules open expenses, as
+  // clientInvoiceBody does. A project manager invoicing without Invoices sees only the totals.
+  if (!managerOnly && !mayRead(ctx, "/api/expenses")) out.includeExpenses = false;
+  if (!out.includeExpenses) {
+    delete out.includeExpenses;
+    return { body: out, expensesAdded: 0, expensesOtherCurrency: 0 };
+  }
   delete out.includeExpenses;
+  // A member who sees only their own expenses bills only those (clientInvoiceBody does the same).
+  const own = managerOnly ? null : ownExpensesSql(ctx, "e");
   const project = ctx.db
     .select()
     .from(projects)
@@ -462,11 +470,12 @@ export function projectInvoiceBody(
          project?.clientSourceId
            ? " AND (e.client_source_id IS NULL OR e.client_source_id = ?)"
            : ""
-       }
+       }${own ? ` AND ${own.clause}` : ""}
        ORDER BY e.date, e.id`,
     )
     .all(
       ...(project?.clientSourceId ? [projectSourceId, project.clientSourceId] : [projectSourceId]),
+      ...(own?.params ?? []),
     ) as ProjectExpenseRow[];
   const { lines, otherCurrency } = billableExpenseLines(rows, projectSourceId, currency);
   out.extraLines = lines;
