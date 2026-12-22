@@ -423,7 +423,7 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
     ],
   },
   {
-    id: 12,
+    id: 10,
     name: "SSO provisioning limits, and joining a business only after the two-factor code",
     sql: [
       `ALTER TABLE oidc_config ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT ''`,
