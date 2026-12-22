@@ -3,7 +3,12 @@ import { runReport } from "../repositories/reports";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import * as schema from "../../db/schema";
 import { clearPayPalTokens } from "../paypal";
-import { paypalReconcilePendingAt, runPayPalReconcileStep } from "../ops/paypal";
+import {
+  PAYPAL_WEBHOOK_MAX_IN_FLIGHT,
+  PAYPAL_WEBHOOK_PER_MINUTE,
+  paypalReconcilePendingAt,
+  runPayPalReconcileStep,
+} from "../ops/paypal";
 import { getPayPalConfig } from "../ops/public-shared";
 import { createTypedResource } from "../repositories/resources";
 import { getOrCreatePublicToken } from "../services/auth-store";
@@ -1068,6 +1073,47 @@ describe("PayPal", () => {
     expect(res.status).toBe(409);
     expect(paypal.posts(/\/refund$/)).toHaveLength(0);
     expect(s.payments(inv)[0].amount).toBe("100.00");
+  });
+
+  it("limits webhook deliveries per address before asking PayPal to verify them", async () => {
+    const s = await setup();
+    const paypal = fakePayPal();
+    const forged = { id: "WH-EVT-FORGED", event_type: "PAYMENT.CAPTURE.COMPLETED", resource: {} };
+    for (let i = 0; i < PAYPAL_WEBHOOK_PER_MINUTE; i++)
+      expect((await s.webhook(forged, "forged")).status).toBe(400);
+    const verifications = paypal.posts("/v1/notifications/verify-webhook-signature").length;
+    expect(verifications).toBe(PAYPAL_WEBHOOK_PER_MINUTE);
+    expect((await s.webhook(forged, "forged")).status).toBe(429);
+    expect(paypal.posts("/v1/notifications/verify-webhook-signature")).toHaveLength(verifications);
+  });
+
+  it("caps webhook verifications waiting on PayPal at once", async () => {
+    const s = await setup();
+    const paypal = fakePayPal();
+    const answer = globalThis.fetch;
+    const waiting: Array<() => void> = [];
+    let hold = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        if (hold && String(url).includes("/v1/notifications/verify-webhook-signature"))
+          await new Promise<void>((resolve) => waiting.push(resolve));
+        return answer(url, init);
+      }),
+    );
+    const forged = { id: "WH-EVT-SLOW", event_type: "PAYMENT.CAPTURE.COMPLETED", resource: {} };
+    const pending = Array.from({ length: PAYPAL_WEBHOOK_MAX_IN_FLIGHT }, () =>
+      s.webhook(forged, "forged"),
+    );
+    await vi.waitFor(() => expect(waiting).toHaveLength(PAYPAL_WEBHOOK_MAX_IN_FLIGHT));
+    // One more while those wait: turned away without a call to PayPal.
+    expect((await s.webhook(forged, "forged")).status).toBe(503);
+    expect(waiting).toHaveLength(PAYPAL_WEBHOOK_MAX_IN_FLIGHT);
+    hold = false;
+    for (const release of waiting) release();
+    for (const res of await Promise.all(pending)) expect(res.status).toBe(400);
+    // Once they're done, deliveries are verified again.
+    expect((await s.webhook(forged, "forged")).status).toBe(400);
   });
 
   it("isn't offered until PayPal has its webhook ID", async () => {

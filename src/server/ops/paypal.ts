@@ -80,6 +80,18 @@ import type { OpContext } from "./types";
 
 /** Largest webhook payload we accept. */
 export const PAYPAL_WEBHOOK_MAX_BYTES = 512 * 1024;
+/**
+ * Webhook deliveries accepted per minute from one address. Each one costs a call to PayPal (with the
+ * merchant's token) before it's known to be genuine, so forged ones mustn't be free. PayPal sends
+ * again later when it gets 429.
+ */
+export const PAYPAL_WEBHOOK_PER_MINUTE = 60;
+/**
+ * Verifications waiting on PayPal at once, per business database. Each holds its body and parsed
+ * event in memory for up to the call's timeout; further deliveries get 503 and PayPal retries them.
+ */
+export const PAYPAL_WEBHOOK_MAX_IN_FLIGHT = 8;
+const webhookVerificationsInFlight = new WeakMap<object, number>();
 
 type OrderNote = {
   id: string;
@@ -795,6 +807,9 @@ export const webhook = defineOp({
     const paypal = getPayPalConfig(ctx);
     if (!paypal?.webhookId) throw new OpError(501, "PayPal webhooks are not configured");
     if (rawBody.length > PAYPAL_WEBHOOK_MAX_BYTES) throw new OpError(413, "Payload too large");
+    publicRateLimit(ctx, "paypal-webhook", PAYPAL_WEBHOOK_PER_MINUTE);
+    const inFlight = webhookVerificationsInFlight.get(ctx.sqlite) ?? 0;
+    if (inFlight >= PAYPAL_WEBHOOK_MAX_IN_FLIGHT) throw new OpError(503, "Busy, try again later");
     let event: { id?: string; event_type?: string; resource?: Record<string, any> };
     try {
       // Parsed before it's sent to PayPal for verification: it must be one JSON value.
@@ -806,6 +821,7 @@ export const webhook = defineOp({
     const type = String(event.event_type ?? "");
     const id = String(event.id ?? "");
     let verified = false;
+    webhookVerificationsInFlight.set(ctx.sqlite, inFlight + 1);
     try {
       verified = await verifyPayPalWebhook(paypal, rawBody, headers);
     } catch (err) {
@@ -813,6 +829,11 @@ export const webhook = defineOp({
       const message = err instanceof Error ? err.message : "Couldn't verify the webhook";
       logWebhook({ gateway: "paypal", type, id, verified: false, outcome: `error: ${message}` });
       throw new OpError(502, message);
+    } finally {
+      webhookVerificationsInFlight.set(
+        ctx.sqlite,
+        Math.max(0, (webhookVerificationsInFlight.get(ctx.sqlite) ?? 1) - 1),
+      );
     }
     if (!verified) {
       logWebhook({ gateway: "paypal", type, id, verified: false, outcome: "rejected" });
