@@ -84,7 +84,9 @@ export async function listOffsiteBackups(
   const out: OffsiteBackupSummary[] = [];
   for (const full of raw) {
     if (!full.startsWith(root)) continue;
-    const folder = full.slice(root.length).replace(/\/+$/, "");
+    // One trailing slash (a "folder"); anything else fails the folder-name check below.
+    const rest = full.slice(root.length);
+    const folder = rest.endsWith("/") ? rest.slice(0, -1) : rest;
     if (!VALID_BACKUP_FOLDER.test(folder)) continue;
     out.push({ folder, createdAt: parseFolderTimestamp(folder) });
   }

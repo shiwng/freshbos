@@ -45,6 +45,10 @@ export const PART_BYTES = 8 * 1024 * 1024;
 
 /** The most of an answer read (a page of keys is about 1 MB); a bigger one is refused. */
 export const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+/** The most of a short answer read (starting or finishing an upload): a few hundred bytes in practice. */
+export const MAX_SMALL_RESPONSE_BYTES = 64 * 1024;
+/** Most keys one listing keeps, all pages together; a storage that lists more is refused. */
+export const MAX_LISTED_KEYS = 100_000;
 /** How much of an error answer is read, for its code and message. */
 const ERROR_BODY_BYTES = 16 * 1024;
 
@@ -79,11 +83,29 @@ const xmlDecode = (s: string) =>
 const xmlEncode = (s: string) =>
   s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
-function xmlValues(xml: string, tag: string): string[] {
+/**
+ * The raw text inside each `<tag>…</tag>`, in order. Found with indexOf, and it stops at the first
+ * opening tag with no closing one after it: a lazy regular expression would scan to the end from
+ * every unclosed opening tag (quadratic on a hostile answer).
+ */
+export function xmlBlocks(xml: string, tag: string): string[] {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
   const out: string[] = [];
-  const re = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
-  for (const m of xml.matchAll(re)) out.push(xmlDecode(m[1]!));
+  let at = 0;
+  for (;;) {
+    const start = xml.indexOf(open, at);
+    if (start < 0) break;
+    const end = xml.indexOf(close, start + open.length);
+    if (end < 0) break;
+    out.push(xml.slice(start + open.length, end));
+    at = end + close.length;
+  }
   return out;
+}
+
+function xmlValues(xml: string, tag: string): string[] {
+  return xmlBlocks(xml, tag).map(xmlDecode);
 }
 
 /** Encodes a key for a URL path, keeping its slashes. */
@@ -121,10 +143,10 @@ export function createS3Client(
       }
     })());
 
-  /** The answer's text, refusing one bigger than MAX_RESPONSE_BYTES. */
-  async function textOf(res: Response): Promise<string> {
+  /** The answer's text, refusing one bigger than `maxBytes`. */
+  async function textOf(res: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
     try {
-      return await readLimitedText(res, MAX_RESPONSE_BYTES);
+      return await readLimitedText(res, maxBytes);
     } catch (err) {
       if (err instanceof BodyTooLargeError)
         throw new S3Error("The storage's answer was too large", res.status);
@@ -220,7 +242,10 @@ export function createS3Client(
       await (await send("DELETE", key)).body?.cancel();
     },
     async createMultipartUpload(key: string): Promise<string> {
-      const text = await textOf(await send("POST", key, { query: { uploads: "" } }));
+      const text = await textOf(
+        await send("POST", key, { query: { uploads: "" } }),
+        MAX_SMALL_RESPONSE_BYTES,
+      );
       const id = xmlValues(text, "UploadId")[0];
       if (!id) throw new S3Error("The storage didn't start the upload (no UploadId)", 200);
       return id;
@@ -252,6 +277,7 @@ export function createS3Client(
           body: new TextEncoder().encode(xml),
           headers: { "content-type": "application/xml" },
         }),
+        MAX_SMALL_RESPONSE_BYTES,
       );
       // S3 can answer 200 with an error in the body.
       const code =
@@ -272,9 +298,9 @@ export function createS3Client(
       if (options.continuationToken) query["continuation-token"] = options.continuationToken;
       if (options.maxKeys) query["max-keys"] = String(options.maxKeys);
       const text = await textOf(await send("GET", "", { query }));
-      const contents = [...text.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)].map((m) => m[1]!);
-      const prefixes = [...text.matchAll(/<CommonPrefixes>([\s\S]*?)<\/CommonPrefixes>/g)].map(
-        (m) => xmlValues(m[1]!, "Prefix")[0] ?? "",
+      const contents = xmlBlocks(text, "Contents");
+      const prefixes = xmlBlocks(text, "CommonPrefixes").map(
+        (block) => xmlValues(block, "Prefix")[0] ?? "",
       );
       const truncated = xmlValues(text, "IsTruncated")[0] === "true";
       return {
@@ -286,11 +312,20 @@ export function createS3Client(
     /** Every key (or, with a delimiter, every folder) under `prefix`. */
     async listAll(prefix: string, delimiter?: string): Promise<string[]> {
       const out: string[] = [];
+      const seenTokens = new Set<string>();
       let token: string | undefined;
       for (let page = 0; page < 1000; page++) {
         const res = await this.listObjects(prefix, { delimiter, continuationToken: token });
-        out.push(...(delimiter ? res.prefixes : res.keys));
+        for (const key of delimiter ? res.prefixes : res.keys) {
+          if (out.length >= MAX_LISTED_KEYS)
+            throw new S3Error(`The storage listed more than ${MAX_LISTED_KEYS} keys`, 200);
+          out.push(key);
+        }
         if (!res.nextToken) break;
+        // A storage that sends the same page again would never finish.
+        if (seenTokens.has(res.nextToken))
+          throw new S3Error("The storage repeated a page of its listing", 200);
+        seenTokens.add(res.nextToken);
         token = res.nextToken;
       }
       return out;

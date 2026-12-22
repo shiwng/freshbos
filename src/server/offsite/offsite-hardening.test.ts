@@ -10,11 +10,22 @@ import { BodyTooLargeError, readBodyPrefix } from "../request-body";
 import { createTestApp, TEST_BUSINESS, TEST_OWNER } from "../test-utils";
 import {
   BackupDecryptError,
+  BackupEncryptor,
+  CHUNK_BYTES,
   decryptChunks,
   HEADER_BYTES,
   MAX_PBKDF2_ITERATIONS,
+  newBackupKey,
 } from "./encryption";
-import { createS3Client, MAX_RESPONSE_BYTES, S3Error } from "./s3-client";
+import { listOffsiteBackups } from "./restore";
+import {
+  createS3Client,
+  MAX_LISTED_KEYS,
+  MAX_RESPONSE_BYTES,
+  MAX_SMALL_RESPONSE_BYTES,
+  S3Error,
+  xmlBlocks,
+} from "./s3-client";
 import { saveOffsiteConfig } from "./store";
 
 const S3 = {
@@ -119,6 +130,69 @@ describe("S3 client", () => {
   });
 });
 
+describe("hostile storage answers", () => {
+  /** A listing page with these keys and, when given, a continuation token. */
+  const page = (keys: string[], next?: string) =>
+    `<ListBucketResult>${keys.map((k) => `<Contents><Key>${k}</Key></Contents>`).join("")}${
+      next
+        ? `<IsTruncated>true</IsTruncated><NextContinuationToken>${next}</NextContinuationToken>`
+        : "<IsTruncated>false</IsTruncated>"
+    }</ListBucketResult>`;
+
+  it("parses an answer full of unclosed tags in linear time", async () => {
+    // A lazy regular expression scans to the end from each of these: seconds, not milliseconds
+    // (and hours for a full 8 MB answer).
+    const hostile = "<Contents>".repeat(30_000);
+    const started = performance.now();
+    expect(xmlBlocks(hostile, "Contents")).toEqual([]);
+    const client = createS3Client(S3, async () => new Response(hostile));
+    expect(await client.listObjects("p/")).toEqual({ keys: [], prefixes: [], nextToken: null });
+    expect(performance.now() - started).toBeLessThan(300);
+    expect(xmlBlocks("<A>1</A><A>2</A><A>3", "A")).toEqual(["1", "2"]);
+  });
+
+  it("stops when the storage sends the same page of a listing again", async () => {
+    let calls = 0;
+    const client = createS3Client(S3, async () => {
+      calls++;
+      return new Response(page(["p/a", "p/b"], "same-token"));
+    });
+    await expect(client.listAll("p/")).rejects.toThrow(/repeated a page/);
+    expect(calls).toBe(2);
+  });
+
+  it("refuses a listing with more keys than it keeps", async () => {
+    let n = 0;
+    const client = createS3Client(S3, async () => {
+      n++;
+      const keys = Array.from({ length: 1000 }, (_, i) => `p/${n}-${i}`);
+      return new Response(page(keys, `token-${n}`));
+    });
+    await expect(client.listAll("p/")).rejects.toThrow(/more than/);
+    expect(n).toBe(MAX_LISTED_KEYS / 1000 + 1);
+  });
+
+  it("reads a short answer only up to a small limit", async () => {
+    const client = createS3Client(
+      S3,
+      async () =>
+        new Response(
+          `<InitiateMultipartUploadResult><UploadId>u-1</UploadId>${" ".repeat(MAX_SMALL_RESPONSE_BYTES)}</InitiateMultipartUploadResult>`,
+        ),
+    );
+    await expect(client.createMultipartUpload("k")).rejects.toThrow(/too large/);
+  });
+
+  it("trims a folder's trailing slash in linear time", async () => {
+    const root = "backups/";
+    const listed = [`${root}freshbos-2027-01-05T10-00-00Z/`, `${root}${"/".repeat(40_000)}x`];
+    const started = performance.now();
+    const backups = await listOffsiteBackups({ list: async () => listed } as never, "");
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(backups.map((b) => b.folder)).toEqual(["freshbos-2027-01-05T10-00-00Z"]);
+  });
+});
+
 describe("Test connection", () => {
   const apps: Array<ReturnType<typeof createTestApp>> = [];
   afterEach(() => {
@@ -212,6 +286,43 @@ describe("capped reads", () => {
 });
 
 describe("backup file header", () => {
+  it("refuses a chunk size bigger than Freshbos writes, before deriving the key", async () => {
+    const header = new Uint8Array(HEADER_BYTES);
+    header.set(new TextEncoder().encode("FBOSENC1"));
+    new DataView(header.buffer).setUint32(8, 1000);
+    new DataView(header.buffer).setUint32(HEADER_BYTES - 4, CHUNK_BYTES + 1);
+    let derived = false;
+    async function* one() {
+      yield header;
+    }
+    const run = async () => {
+      for await (const _ of decryptChunks(one(), async () => {
+        derived = true;
+        throw new Error("should not derive");
+      }));
+    };
+    await expect(run()).rejects.toBeInstanceOf(BackupDecryptError);
+    expect(derived).toBe(false);
+  });
+
+  it("decrypts a file that arrives in many small pieces without copying it per piece", async () => {
+    const key = await newBackupKey("correct horse battery staple");
+    const enc = new BackupEncryptor(key);
+    const plain = new Uint8Array(2 * CHUNK_BYTES).fill(7);
+    const parts = [await enc.write(plain), await enc.finish()];
+    const file = new Uint8Array(parts[0]!.byteLength + parts[1]!.byteLength);
+    file.set(parts[0]!);
+    file.set(parts[1]!, parts[0]!.byteLength);
+    async function* pieces() {
+      for (let at = 0; at < file.byteLength; at += 64) yield file.subarray(at, at + 64);
+    }
+    const started = performance.now();
+    let total = 0;
+    for await (const part of decryptChunks(pieces(), async () => key.key)) total += part.byteLength;
+    expect(total).toBe(plain.byteLength);
+    expect(performance.now() - started).toBeLessThan(3000);
+  });
+
   it("refuses more PBKDF2 rounds than the cap", async () => {
     const header = new Uint8Array(HEADER_BYTES);
     header.set(new TextEncoder().encode("FBOSENC1"));

@@ -188,7 +188,10 @@ export async function* decryptChunks(
   source: AsyncIterable<Uint8Array>,
   keyFor: (salt: Uint8Array, iterations: number) => Promise<CryptoKey>,
 ): AsyncGenerator<Uint8Array> {
-  let buffer: Uint8Array = new Uint8Array();
+  // What has arrived and isn't used yet, as the pieces it came in: copied once, when a header or
+  // a chunk is taken out, never once per piece received.
+  const pieces: Uint8Array[] = [];
+  let buffered = 0;
   let header: Uint8Array | null = null;
   let key: CryptoKey | null = null;
   let prefix: Uint8Array | null = null;
@@ -198,47 +201,77 @@ export async function* decryptChunks(
   const iterator = source[Symbol.asyncIterator]();
   let ended = false;
   const fill = async (need: number) => {
-    while (buffer.byteLength < need && !ended) {
+    while (buffered < need && !ended) {
       const next = await iterator.next();
       if (next.done) ended = true;
-      else buffer = concat([buffer, next.value]);
+      else if (next.value.byteLength) {
+        pieces.push(next.value);
+        buffered += next.value.byteLength;
+      }
     }
-    return buffer.byteLength >= need;
+    return buffered >= need;
+  };
+  /** The next `n` buffered bytes (`n` at most `buffered`), removed from the buffer. */
+  const take = (n: number): Uint8Array => {
+    const out = new Uint8Array(n);
+    let at = 0;
+    while (at < n) {
+      const first = pieces[0]!;
+      const used = Math.min(first.byteLength, n - at);
+      out.set(first.subarray(0, used), at);
+      at += used;
+      if (used === first.byteLength) pieces.shift();
+      else pieces[0] = first.subarray(used);
+    }
+    buffered -= n;
+    return out;
+  };
+  /** The next 4 buffered bytes as a big-endian length, left in the buffer. */
+  const peekU32 = (): number => {
+    const four = new Uint8Array(4);
+    let at = 0;
+    for (const piece of pieces) {
+      const used = Math.min(piece.byteLength, 4 - at);
+      four.set(piece.subarray(0, used), at);
+      at += used;
+      if (at === 4) break;
+    }
+    return readU32(four, 0);
   };
   if (!(await fill(HEADER_BYTES)))
     throw new BackupDecryptError("This isn't an encrypted Freshbos backup file (it's too short).");
-  header = buffer.slice(0, HEADER_BYTES);
+  header = take(HEADER_BYTES);
   if (!MAGIC.every((b, i) => header![i] === b))
     throw new BackupDecryptError("This isn't an encrypted Freshbos backup file.");
   const iterations = readU32(header, MAGIC.length);
   const salt = header.slice(MAGIC.length + 4, MAGIC.length + 20);
   prefix = header.slice(MAGIC.length + 20, MAGIC.length + 28);
   chunkBytes = readU32(header, MAGIC.length + 28);
+  // Read before anything is authenticated: no bigger than the chunks Freshbos writes.
   if (
     chunkBytes < 1 ||
-    chunkBytes > 64 * 1024 * 1024 ||
+    chunkBytes > CHUNK_BYTES ||
     iterations < 1 ||
     iterations > MAX_PBKDF2_ITERATIONS
   )
     throw new BackupDecryptError("This backup file's header is damaged.");
   key = await keyFor(salt, iterations);
-  buffer = buffer.slice(HEADER_BYTES);
   for (;;) {
     if (!(await fill(4))) {
-      if (buffer.byteLength === 0 && sawLast) return;
+      if (buffered === 0 && sawLast) return;
       throw new BackupDecryptError("This backup file is cut off: it ends before its last part.");
     }
     if (sawLast) throw new BackupDecryptError("This backup file has data after its last part.");
-    const length = readU32(buffer, 0);
+    const length = peekU32();
     if (length < TAG_BYTES || length > chunkBytes + TAG_BYTES)
       throw new BackupDecryptError("This backup file is damaged.");
     if (!(await fill(4 + length)))
       throw new BackupDecryptError("This backup file is cut off: it ends before its last part.");
-    const sealed = buffer.slice(4, 4 + length);
-    buffer = buffer.slice(4 + length);
+    take(4);
+    const sealed = take(length);
     // The last chunk is the one nothing follows.
     await fill(1);
-    const last = buffer.byteLength === 0 && ended;
+    const last = buffered === 0 && ended;
     let plain: ArrayBuffer;
     try {
       plain = await crypto.subtle.decrypt(
