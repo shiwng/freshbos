@@ -59,6 +59,8 @@ const ALLOWED: Record<string, string> = {
   "backups/restore-points.ts:ensured": "WeakSet keyed by the database handle",
   "services/banking-service.ts:modelCache": "WeakMap keyed by the database handle",
   "agreements/agreements.ts:finishingByDb": "WeakMap keyed by the database handle",
+  "ops/paypal.ts:webhookVerificationsInFlight": "WeakMap keyed by the database handle",
+  "services/proposal-images.ts:proposalPdfQueue": "WeakMap keyed by the database handle",
   // Scratch state of synchronous work, reset at its start (nothing else runs in the middle).
   "repositories/request-cache.ts:scope": "one synchronous report run, checked against its db",
   "repositories/reports.ts:reportScale": "set and put back around one synchronous report",

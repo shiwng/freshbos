@@ -53,9 +53,14 @@ describe("scrubFeedbackPath", () => {
   });
 
   it("caps very long paths at MAX_PAGE_LENGTH", () => {
-    const out = scrubFeedbackPath(`/${"a".repeat(500)}`);
+    // Many short segments: one overlong segment is replaced by :id before it is capped.
+    const out = scrubFeedbackPath(`/${"abc/".repeat(125)}`);
     expect(Array.from(out).length).toBe(MAX_PAGE_LENGTH);
     expect(out.endsWith("…")).toBe(true);
+  });
+
+  it("replaces one overlong path segment with :id", () => {
+    expect(scrubFeedbackPath(`/${"a".repeat(500)}`)).toBe("/:id");
   });
 });
 
