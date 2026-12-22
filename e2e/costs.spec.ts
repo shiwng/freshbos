@@ -385,7 +385,18 @@ test("a scanned receipt in JPY fills whole yen and can be saved", async ({ page 
 
 test("a scanned bill in JPY fills its tax in whole yen and can be saved", async ({ page }) => {
   const billNumber = uniq("K");
-  const fields = { ...SCANNED_JPY, vendor: uniq("Nara Paper"), billNumber, dueDate: "2026-04-05" };
+  // Its own 3.7% tax, a rate no other test sets up, so exactly one of the business's taxes matches
+  // the scanned tax: other tests here add 10% ones in parallel, and with two (or none of several)
+  // matching, saving asks which one it is.
+  await create(page, "taxes", { name: uniq("Bill VAT"), amount: "3.7" });
+  const fields = {
+    ...SCANNED_JPY,
+    total: "1037.00",
+    tax: "37.00",
+    vendor: uniq("Nara Paper"),
+    billNumber,
+    dueDate: "2026-04-05",
+  };
   await page.route("**/api/bills/scan", (route) =>
     route.fulfill({ json: { scanned: true, fields } }),
   );
@@ -395,11 +406,11 @@ test("a scanned bill in JPY fills its tax in whole yen and can be saved", async 
     .first()
     .setInputFiles({ name: "bill.png", mimeType: "image/png", buffer: receiptPng() });
   await expect(page.getByText("Filled in from the bill.")).toBeVisible();
-  await expect(page.getByLabel("Tax amount", { exact: true })).toHaveValue("¥100");
+  await expect(page.getByLabel("Tax amount", { exact: true })).toHaveValue("¥37");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page).not.toHaveURL(/\/bills\/new$/);
   const { data: bills } = await api(page, "GET", "/api/resources/bills");
-  expect(bills.find((b: any) => b.billNumber === billNumber)?.amount).toBe("1100.00");
+  expect(bills.find((b: any) => b.billNumber === billNumber)?.amount).toBe("1037.00");
 });
 
 test("an emailed receipt in JPY opens with whole yen", async ({ page }) => {
