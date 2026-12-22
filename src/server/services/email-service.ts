@@ -16,6 +16,8 @@ import {
 import { resolveEmailTemplate } from "../../shared/email-templates";
 import type { EmailTemplateId } from "../../shared/email-templates";
 import { clientDocumentLocale } from "../document-locale";
+import { demoCapture } from "../demo/outbox";
+import type { CapturedEmail } from "../demo/outbox";
 import { formatMoney, getBusinessProfile, readSettings } from "../settings-store";
 import {
   clientAccountUrl,
@@ -111,6 +113,8 @@ export type EmailTransportConfig = SmtpConfig & {
   provider: EmailProvider;
   /** API key / server token for HTTP providers (Resend, Postmark). */
   apiKey: string | null;
+  /** The public demo: messages are kept in the app instead of sent (src/server/demo/outbox.ts). */
+  capture?: (email: CapturedEmail) => void;
 };
 
 export type OutgoingEmail = {
@@ -370,6 +374,15 @@ export function resolveSmtpConfig(db: DatabaseClient): SmtpConfig {
  */
 export function resolveEmailTransportConfig(db: DatabaseClient): EmailTransportConfig {
   const smtp = resolveSmtpConfig(db);
+  const capture = demoCapture(db);
+  if (capture)
+    return {
+      ...smtp,
+      from: smtp.from ?? "demo@example.com",
+      provider: "smtp",
+      apiKey: null,
+      capture,
+    };
   const settings = readSettings(db) as Record<string, any>;
   const emails = isRecord(settings.emails) ? settings.emails : {};
   const provider =
@@ -389,6 +402,7 @@ export function resolveEmailTransportConfig(db: DatabaseClient): EmailTransportC
  */
 export function emailSetupProblem(db: DatabaseClient): string | null {
   const cfg = resolveEmailTransportConfig(db);
+  if (cfg.capture) return null;
   const name = EMAIL_PROVIDER_NAMES[cfg.provider];
   if (!cfg.from) return `no From address for ${name}`;
   if (cfg.provider === "smtp") return cfg.host ? null : "no SMTP server";
@@ -413,6 +427,7 @@ export function isEmailConfigured(db: DatabaseClient): boolean {
  */
 export function installEmailConfig(db: DatabaseClient): EmailTransportConfig | null {
   const business = resolveEmailTransportConfig(db);
+  if (business.capture) return business;
   const provider =
     normalizeProvider(str(readEnv("EMAIL_PROVIDER"))) ??
     (readEnv("SMTP_HOST")
@@ -490,6 +505,16 @@ export function emailTransportNeedsOwnerReview(db: DatabaseClient): boolean {
 /** Builds the transport for a config. Returns null when the config is incomplete. */
 export function createEmailTransport(cfg: EmailTransportConfig): EmailTransport | null {
   if (!cfg.from) return null;
+  const capture = cfg.capture;
+  if (capture)
+    return {
+      provider: "smtp",
+      label: "the Demo outbox (nothing was emailed)",
+      send: async (message) => {
+        capture({ ...message, attachments: attachmentsOf(message).map((a) => a.filename) });
+        return { response: "Kept in the Demo outbox" };
+      },
+    };
   if (cfg.provider === "cloudflare")
     return emailBinding ? createCloudflareTransport(emailBinding) : null;
   if (cfg.provider === "resend") return cfg.apiKey ? createResendTransport(cfg.apiKey) : null;
@@ -1123,7 +1148,7 @@ export async function sendEmail(db: DatabaseClient, input: SendEmailInput) {
   const body = resolvedBody ?? "";
 
   const transportConfig =
-    input.transportConfig ??
+    (demoCapture(db) ? resolveEmailTransportConfig(db) : input.transportConfig) ??
     (input.via === "install" ? installEmailConfig(db) : resolveEmailTransportConfig(db));
   const transport = transportConfig ? createEmailTransport(transportConfig) : null;
   if (!transport || !transportConfig?.from) throw new EmailNotConfiguredError(db);

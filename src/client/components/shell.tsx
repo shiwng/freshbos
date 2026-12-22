@@ -41,6 +41,7 @@ import type { LucideIcon } from "lucide-react";
 import { APP_NAME, REPO_URL } from "../../shared/app-info";
 import { APP_COMMIT, APP_VERSION } from "../../shared/version";
 import { AccessReviewBanner } from "./AccessReviewBanner";
+import { DemoBanner } from "./DemoBanner";
 import { UpdateBanner } from "./UpdateBanner";
 import { OffsiteBackupBanner } from "./OffsiteBackupBanner";
 import { useToast } from "./toast";
@@ -66,6 +67,7 @@ import { timezoneOptions } from "../lib/locale-options";
 import { MIN_PASSWORD_LENGTH, passwordProblem, useSession } from "../lib/session";
 import type { SessionHandle, SessionPermissions, SessionUser } from "../lib/session";
 import { isPublicPath } from "../lib/public-path";
+import { DemoLanding } from "../pages/demo";
 import { LoginScreen } from "../pages/login";
 import { OnboardingWizard } from "../pages/onboarding";
 import { FeedbackModal } from "./feedback-modal";
@@ -298,6 +300,7 @@ function AuthGate({ pathname }: { pathname: string }) {
   }
 
   if (!state.authenticated || !state.user) {
+    if (state.demo) return <DemoLanding onStarted={session.refreshSession} />;
     return <LoginScreen onAuthenticated={session.refreshSession} />;
   }
 
@@ -459,6 +462,7 @@ function AuthenticatedApp({ session, user }: { session: SessionHandle; user: Ses
         />
         <main className="content" id="main-content" tabIndex={-1}>
           <AccessReviewBanner />
+          {session.state?.demo ? <DemoBanner expiresAt={session.state.demo.expiresAt} /> : null}
           <UpdateBanner role={permissions.role} />
           <OffsiteBackupBanner role={permissions.role} />
           {routeAllowed ? <Outlet /> : <NoAccessScreen homeTo={firstAllowedPath(permissions)} />}

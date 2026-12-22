@@ -640,7 +640,11 @@ const SECTIONS: SettingsSectionMeta[] = [
 /** Sections this member sees: Backups and Single Sign-On are for the owner only, Webhooks for owners and admins. */
 function useVisibleSections(): SettingsSectionMeta[] {
   const session = useSession();
-  const allowed = new Set(visibleSettingsNavItems(session.state?.permissions).map((s) => s.id));
+  const allowed = new Set(
+    visibleSettingsNavItems(session.state?.permissions, Boolean(session.state?.demo)).map(
+      (s) => s.id,
+    ),
+  );
   return SECTIONS.filter((s) => allowed.has(s.id));
 }
 

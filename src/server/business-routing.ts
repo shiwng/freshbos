@@ -125,6 +125,11 @@ export async function targetOf(businessId: string): Promise<BusinessTarget | nul
   return doName ? { businessId, doName } : null;
 }
 
+/** Forgets where a business lives (a demo that was just deleted). */
+export function forgetTarget(businessId: string): void {
+  doNames.delete(businessId);
+}
+
 /** The R2 key of `key` for the request's business (src/server/file-storage.ts businessBucketKey). */
 export async function requestBucketKey(request: Request, key: string): Promise<string> {
   const target = await businessTarget(request);

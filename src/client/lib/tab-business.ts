@@ -43,6 +43,15 @@ export function setTabBusiness(businessId: string): void {
   }
 }
 
+/** Forgets this tab's business (a demo that was just ended). */
+export function clearTabBusiness(): void {
+  try {
+    window.sessionStorage.removeItem(KEY);
+  } catch {
+    // Nothing was stored.
+  }
+}
+
 /** Opens a business in this tab: remembered for the tab and as the last one, then a fresh load. */
 export function switchBusiness(businessId: string, to = "/"): void {
   try {
@@ -175,12 +184,18 @@ async function followBusinessChange(response: Response, business: string | null)
     moveTab(switched || null);
     return;
   }
-  if (!business || (response.status !== 403 && response.status !== 404)) return;
+  // 410: the tab's demo has ended (docs/demo.md).
+  if (!business || ![403, 404, 410].includes(response.status)) return;
   const body = (await response
     .clone()
     .json()
-    .catch(() => null)) as { error?: string; business?: string } | null;
-  if (body?.error === "Unknown business" || body?.business === "denied") moveTab(null);
+    .catch(() => null)) as { error?: string; business?: string; demo?: string } | null;
+  if (
+    body?.error === "Unknown business" ||
+    body?.business === "denied" ||
+    (response.status === 410 && body?.demo === "ended")
+  )
+    moveTab(null);
 }
 
 /** Starts the tab again on `business` (null: whichever the server picks). Once per load. */

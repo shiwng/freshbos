@@ -7,6 +7,7 @@
  */
 import { businessLinkParam, nonPrimaryBusinessId } from "../business-context";
 import { oneAtATime } from "../payments/charge-lock";
+import { recordEstimateAcceptance } from "../repositories/estimate-acceptance";
 import { settleTypedCharge } from "../payments/virtual-terminal";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
@@ -1376,42 +1377,12 @@ export const estimateAccept = defineOp({
     if (!signerName) throw new OpError(400, "Type your full name to accept");
     const comment = typeof input.comment === "string" ? input.comment.slice(0, 2000) : null;
 
-    const acceptedAt = new Date().toISOString();
-    const ip = ctx.request.clientIp;
-    const userAgent = (ctx.request.userAgent ?? "").slice(0, 300);
-    const existingLogs = Array.isArray(est.auditLogsJson) ? est.auditLogsJson : [];
-    const rawObj = isRecord(est.rawJson) ? est.rawJson : {};
-    ctx.db
-      .update(estimates)
-      .set({
-        accepted: true,
-        status: "accepted",
-        uiStatus: "accepted",
-        displayStatus: "accepted",
-        v3Status: "accepted",
-        auditLogsJson: [
-          ...existingLogs,
-          {
-            action: "accepted",
-            signatureName: signerName,
-            comment,
-            timestamp: acceptedAt,
-            via: "client-portal",
-          },
-        ],
-        updatedAt: acceptedAt.replace("T", " ").slice(0, 19),
-        rawJson: {
-          ...rawObj,
-          accepted: true,
-          status: "accepted",
-          ui_status: "accepted",
-          display_status: "accepted",
-          v3_status: "accepted",
-          signature: { name: signerName, comment, acceptedAt, ip, userAgent },
-        },
-      })
-      .where(eq(estimates.sourceId, est.sourceId))
-      .run();
+    const acceptedAt = recordEstimateAcceptance(ctx.db, est, {
+      name: signerName,
+      comment,
+      ip: ctx.request.clientIp,
+      userAgent: (ctx.request.userAgent ?? "").slice(0, 300),
+    });
 
     ctx.services.recordEvent("estimate.accepted", "public-portal", {
       estimateSourceId: est.sourceId,

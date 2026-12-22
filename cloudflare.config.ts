@@ -49,6 +49,8 @@
 //   ADMIN_SEED_TOKEN          16+ chars; enables /api/admin/* (seeding a FreshBooks import). 404 when unset.
 //   BACKUP_TOKEN              16+ chars; works only for /api/admin/export (`pnpm run backup`), for scheduled
 //                             backups that shouldn't hold ADMIN_SEED_TOKEN. See docs/deploy-cloudflare.md
+//   DEMO_MODE, DEMO_TTL_HOURS, DEMO_MAX_ACTIVE, DEMO_MAX_PER_IP_PER_DAY, TURNSTILE_SITE_KEY, TURNSTILE_SECRET_KEY
+//                             the public demo only (`pnpm run deploy:demo`, docs/demo.md). Never on a real install
 //   SENTRY_DSN                optional error tracking with your own Sentry project (off when unset; no default).
 //                             SENTRY_SAMPLE_RATE (default 1) and SENTRY_TRACES_SAMPLE_RATE (default 0) tune it.
 //                             See docs/configuration.md, "Error tracking (Sentry)"
@@ -86,9 +88,27 @@ const e2eStripe = process.env.FRESHBOS_E2E_STRIPE_API_BASE_URL
     }
   : null;
 
+/**
+ * The public demo (docs/demo.md): `pnpm run deploy:demo` (scripts/deploy-demo.mjs) sets
+ * FRESHBOS_DEMO=1. It is another Worker, with its own Durable Objects and its own bucket, so it can't
+ * reach a real install's books or files. It gets no email or AI binding at all.
+ */
+const demo = process.env.FRESHBOS_DEMO === "1";
+const demoLimits = ["DEMO_TTL_HOURS", "DEMO_MAX_ACTIVE", "DEMO_MAX_PER_IP_PER_DAY"] as const;
+const demoVars = () => ({
+  DEMO_MODE: bindings.text("1"),
+  ...Object.fromEntries(
+    demoLimits.flatMap((name) => {
+      const value = process.env[name];
+      return value ? [[name, bindings.text(value)]] : [];
+    }),
+  ),
+  ...(process.env.DEMO_APP_URL ? { APP_URL: bindings.text(process.env.DEMO_APP_URL) } : {}),
+});
+
 export default defineConfig((ctx) => ({
   worker: {
-    name: "freshbos",
+    name: demo ? "freshbos-demo" : "freshbos",
     // Custom TanStack Start server entry: it also exports the Durable Object class.
     entrypoint,
     compatibilityDate: "2026-12-01",
@@ -100,24 +120,29 @@ export default defineConfig((ctx) => ({
       // `cf dev` runs in development mode without needing a .dev.vars. So does the end-to-end tests'
       // build when they point Stripe at their fake one (below): STRIPE_API_BASE_URL is development only.
       ENVIRONMENT: bindings.text(
-        ctx.mode === "development" || e2eStripe ? "development" : "production",
+        ctx.mode === "development" || e2eStripe || process.env.FRESHBOS_E2E_DEMO === "1"
+          ? "development"
+          : "production",
       ),
       // Static assets (the client build and public/), read by the PDF writer for its fallback
       // fonts (public/pdf-fonts, see src/server/services/pdf-font.ts).
       ASSETS: bindings.assets(),
       FILES: bindings.r2({
-        name: "freshbos-receipts",
+        name: demo ? "freshbos-demo-files" : "freshbos-receipts",
       }),
       // Cloudflare Email Service (Settings → Email → "Cloudflare Email Service", or EMAIL_PROVIDER=cloudflare).
       // Unused unless that provider is chosen. Sending to any recipient needs the Workers Paid plan and a
       // From domain onboarded under Email Service → Email Sending. `pnpm run dev` simulates it (logs only).
-      EMAIL: bindings.sendEmail(),
+      ...(demo ? {} : { EMAIL: bindings.sendEmail() }),
       // Workers AI (Settings → AI → "Cloudflare Workers AI"): decision models such as Cloudflare's Clef
       // categorize expenses, and a vision model reads receipts, with no API key. Unused unless that
       // provider is chosen.
       // FRESHBOS_REMOTE_BINDINGS=1 sends it to the real Workers AI during `pnpm run dev` (Workers AI
       // has no local simulator); without it, AI calls fail locally with "needs to be run remotely".
-      AI: bindings.ai({ dev: { remote: process.env.FRESHBOS_REMOTE_BINDINGS === "1" } }),
+      ...(demo
+        ? {}
+        : { AI: bindings.ai({ dev: { remote: process.env.FRESHBOS_REMOTE_BINDINGS === "1" } }) }),
+      ...(demo ? demoVars() : {}),
       ...localDevVars(ctx.mode),
       // End-to-end tests only (e2e/playwright.config.ts): the throwaway test server's address, so
       // links in emails (client sign-in) work in the production build they run against.

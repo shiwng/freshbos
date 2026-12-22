@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiSend, ensureOk } from "./api";
 import { initials } from "./format";
+import { endDemo } from "./demo";
 import { currentPushSubscription } from "./pwa";
 
 export type SessionPermissions = {
@@ -36,6 +37,8 @@ export type SessionState = {
   user: SessionUser | null;
   business: SessionBusiness | null;
   permissions: SessionPermissions;
+  /** Set only on the public demo (docs/demo.md): when the visitor's demo ends, once they have one. */
+  demo?: { expiresAt: number | null } | null;
 };
 
 export const NO_PERMISSIONS: SessionPermissions = { modules: {}, capabilities: {} };
@@ -106,6 +109,12 @@ function normalizeBusiness(raw: unknown): SessionBusiness | null {
   return { id: str(b.id ?? b.sourceId), name };
 }
 
+function normalizeDemo(raw: unknown): SessionState["demo"] {
+  if (!raw || typeof raw !== "object") return null;
+  const { expiresAt } = raw as { expiresAt?: unknown };
+  return { expiresAt: typeof expiresAt === "number" ? expiresAt : null };
+}
+
 export async function fetchSession(): Promise<SessionState> {
   const res = await fetch("/api/auth/session", { credentials: "same-origin" });
   if (res.status === 401) {
@@ -140,6 +149,7 @@ export async function fetchSession(): Promise<SessionState> {
     user,
     business: authenticated ? normalizeBusiness(data.business ?? data.activeBusiness) : null,
     permissions,
+    demo: normalizeDemo(data.demo),
   };
 }
 
@@ -194,6 +204,8 @@ export function useSession() {
   };
 
   const logout = async () => {
+    // A demo has no password to come back with: signing out ends it.
+    if (query.data?.demo) return endDemo();
     // Long enough for a slow device; a push service that never answers must not stop the sign-out.
     const pushSub = await withTimeout(currentPushSubscription(), 5000);
     const pushEndpoint = pushSub?.endpoint || undefined;

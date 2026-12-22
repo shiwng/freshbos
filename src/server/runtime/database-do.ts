@@ -120,11 +120,20 @@ import { configurePdfFontAssets } from "../services/pdf-font";
 import { configurePdfShaper } from "../services/pdf-shaper";
 import { loadRuntimeConfig } from "./env";
 import type { RuntimeConfig, WorkerEnv } from "./env";
+import { DEMO_MAX_DATABASE_BYTES } from "../demo/uploads";
+import { demoOff } from "../demo/policy";
+import { seedDemo } from "../demo/seed";
+import type { DemoSeedInput } from "../demo/seed";
+import { deleteDemoFiles, demoBusinessId, demoEndedResult } from "../demo/lifecycle";
 import { streamListResult } from "../streamed-result";
 import type { StreamedOpResult } from "../streamed-result";
 
 /** Key in the object's own storage (not its SQL tables, so a backup never carries it). */
 const STORED_DO_NAME_KEY = "freshbos:doName";
+/** Demo mode: when this business deletes itself (epoch ms), beside its name. */
+const DEMO_EXPIRES_KEY = "freshbos:demoExpiresAt";
+/** Demo mode: how soon a wipe that failed is tried again. */
+const DEMO_WIPE_RETRY_MS = 60_000;
 
 export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   private db!: DatabaseClient;
@@ -134,6 +143,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   /** Set when start-up failed (or a restore holds this version back): recovery mode only. */
   private recovery: RecoveryState | null = null;
   private readonly hold: HoldStore | null;
+  /** Demo mode (docs/demo.md), a visitor's business: when it ends. "ended": nothing is served any more. */
+  private demoEnds: number | "ended" | null = null;
 
   constructor(ctx: DurableObjectState, env: WorkerEnv) {
     super(ctx, env);
@@ -144,9 +155,15 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     // (src/server/runtime/per-database.ts), set up in start().
     configureSecretKey(this.config.settingsEncryptionKey);
     configureEmailRuntime({ runtime: "worker", env: this.config.vars });
-    configureSmtpConnector(connect as unknown as SmtpConnector);
-    configureEmailBinding((env as { EMAIL?: unknown }).EMAIL as EmailBinding | undefined);
-    configureAiBinding((env as { AI?: unknown }).AI as WorkersAiBinding | undefined);
+    // The public demo sends nothing and asks no AI, even if its Worker were given the bindings.
+    const demo = Boolean(this.config.runtimeEnv.demo);
+    configureSmtpConnector(demo ? null : (connect as unknown as SmtpConnector));
+    configureEmailBinding(
+      demo ? null : ((env as { EMAIL?: unknown }).EMAIL as EmailBinding | undefined),
+    );
+    configureAiBinding(
+      demo ? undefined : ((env as { AI?: unknown }).AI as WorkersAiBinding | undefined),
+    );
     // The PDF writer's fallback fonts are static assets (public/pdf-fonts). The shaper for Arabic,
     // Hebrew, Devanagari and Thai has to be in the bundle: Workers can't compile WASM at runtime.
     configurePdfFontAssets((env as { ASSETS?: Fetcher }).ASSETS);
@@ -166,13 +183,14 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       // Which business this object is, as the Worker first named it (see checkRoute).
       this.storedDoName =
         ((await this.ctx.storage.get(STORED_DO_NAME_KEY)) as string | undefined) ?? null;
+      if (this.config.runtimeEnv.demo && !(await this.openDemo())) return;
       const database = createWorkerSqliteDatabase(this.ctx.storage);
       this.db = database.db;
       this.sqlite = database.sqlite;
       // Local development (workerd) hands out bookmarks but can't restore them: no restore points there.
       configurePitr(
         this.sqlite,
-        this.config.runtimeEnv.production
+        this.config.runtimeEnv.production && this.demoEnds === null
           ? (this.ctx.storage as unknown as Partial<PitrStorage>)
           : null,
       );
@@ -270,6 +288,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       },
     });
 
+    // The demo's own alarm (openDemo) does its background work.
+    if (this.config.runtimeEnv.demo) return;
     // Resume background work after a restart or deploy: re-arm the alarm if a job is still active.
     let pending = earliest(
       earliest(pendingAlarmAt(sqlite), this.aiPendingAt()),
@@ -309,6 +329,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
    * started as another name than the Worker's (no name was known yet), it restarts with the right one.
    */
   private async checkRoute(doName: string | null | undefined): Promise<OpResult | null> {
+    // Before anything is written: an ended demo's storage stays empty.
+    if (this.demoOver()) return demoEndedResult();
     if (!doName) return null;
     if (this.storedDoName === doName) return null;
     const refuse: OpResult = {
@@ -341,8 +363,116 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     return directoryStub();
   }
 
+  // -------------------------------------------------------------------------
+  // The public demo (docs/demo.md)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Demo mode's start-up: when this visitor's business ends, with the alarm that wipes it set before
+   * anything else is stored. False when it has ended (or never was a demo), so nothing is opened:
+   * an object woken after its wipe must not make itself a new, empty business.
+   */
+  private async openDemo(): Promise<boolean> {
+    const id = demoBusinessId(this.doName);
+    if (!id) return true;
+    const { storage } = this.ctx;
+    let expiresAt = (await storage.get(DEMO_EXPIRES_KEY)) as number | undefined;
+    if (expiresAt === undefined) {
+      const demo = await this.directory().demoOf(id);
+      if (!demo) {
+        this.demoEnds = "ended";
+        return false;
+      }
+      expiresAt = demo.expiresAt;
+      await storage.put(DEMO_EXPIRES_KEY, expiresAt);
+    }
+    this.demoEnds = expiresAt;
+    if (expiresAt <= Date.now()) {
+      // Overdue: its alarm wipes it.
+      this.demoEnds = "ended";
+      await storage.setAlarm(Date.now());
+      return false;
+    }
+    if ((await storage.getAlarm()) === null) await storage.setAlarm(expiresAt);
+    return true;
+  }
+
+  /** Whether this is a demo whose time is up, wiped yet or not. */
+  private demoOver(): boolean {
+    return this.demoEnds === "ended" || (this.demoEnds !== null && this.demoEnds <= Date.now());
+  }
+
+  /** Workers RPC from POST /api/demo/start: fills a new demo, in one call. Throws when it can't. */
+  async startDemo(input: DemoSeedInput & { doName: string }): Promise<void> {
+    if (!this.config.runtimeEnv.demo) throw new Error("This isn't the demo");
+    if (this.recovery) throw new Error(recoveryMessage(this.recovery));
+    const misrouted = await this.checkRoute(input.doName);
+    if (misrouted) throw new Error(misrouted.ok ? "" : misrouted.error);
+    seedDemo(this.services, input);
+    booksChanged(this.db);
+  }
+
+  /** Workers RPC from POST /api/demo/end ("Start over") and a start that failed: wipes it now. */
+  async endDemo(): Promise<void> {
+    if (demoBusinessId(this.doName)) await this.wipeDemo();
+  }
+
+  /**
+   * Deletes everything of a visitor's demo: its files, its directory entries (login, session,
+   * membership), then its database. The directory only ends what it has as a demo, and the expiry
+   * stays stored until the last step, so a wipe that stops half way runs again.
+   */
+  private async wipeDemo(): Promise<void> {
+    const id = this.config.runtimeEnv.demo ? demoBusinessId(this.doName) : null;
+    if (!id) return;
+    const { storage } = this.ctx;
+    this.demoEnds = "ended";
+    try {
+      // Woken for this after a wipe that finished: nothing is left to delete.
+      if ((await storage.get(DEMO_EXPIRES_KEY)) === undefined) return;
+      await storage.put(DEMO_EXPIRES_KEY, 0);
+      await storage.setAlarm(Date.now() + DEMO_WIPE_RETRY_MS);
+      await deleteDemoFiles((this.env as { FILES?: R2Bucket }).FILES, id);
+      await this.directory().endDemo(id);
+      await storage.deleteAlarm();
+      await storage.deleteAll();
+    } catch (err) {
+      console.error(`[${APP_NAME}] A demo couldn't be deleted; trying again in a minute`, err);
+      await storage.setAlarm(Date.now() + DEMO_WIPE_RETRY_MS);
+    }
+  }
+
+  /** A demo's alarm: wipes it when its time is up; until then, only work that stays inside it. */
+  private async runDemoAlarm(): Promise<void> {
+    if (demoBusinessId(this.doName) === null) return;
+    if (this.demoOver()) return this.wipeDemo();
+    // First, so nothing below can leave the demo without its end.
+    await this.ctx.storage.setAlarm(this.demoEnds as number);
+    if (await this.inRecovery()) return;
+    const { recordEvent } = this.services;
+    const deps = { db: this.db, sqlite: this.sqlite!, recordEvent };
+    const stripe = getStripeCheckoutConfig(this.services);
+    const steps: Array<() => Promise<number | null>> = [
+      () => runRecurringStep({ ...deps, stripe }),
+      () => runRetainersStep({ ...deps, stripe }),
+      () => runRecurringExpensesStep(deps),
+      () => runRemindersStep({ ...deps, appUrl: this.config.runtimeEnv.appUrl }),
+      () => deliverNotificationEmails(deps),
+    ];
+    for (const step of steps) {
+      try {
+        const next = await step();
+        if (next !== null) await this.scheduleAlarm(Math.max(next, Date.now() + 1000));
+      } catch (err) {
+        console.error(`[${APP_NAME}] Demo background work failed`, err);
+      }
+    }
+  }
+
   /** Sets the alarm to `atMs` unless one is already set to fire sooner. */
   private async scheduleAlarm(atMs: number): Promise<void> {
+    // The demo's front door has no work of its own, and an ended demo only its wipe.
+    if (this.config.runtimeEnv.demo && (this.demoEnds === null || this.demoOver())) return;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > atMs) await this.ctx.storage.setAlarm(atMs);
   }
@@ -505,6 +635,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
 
   /** Durable Object alarm: one step of the in-app FreshBooks import, one AI batch, any due recurring invoices and expenses, reminders and late fees, and queued notification emails, then the next alarm. */
   async alarm(): Promise<void> {
+    if (this.config.runtimeEnv.demo) return this.runDemoAlarm();
     if (await this.inRecovery()) return;
     tagErrors({ op: "alarm" });
     // Background work may change the books (recurring invoices, late fees, an import step).
@@ -754,10 +885,24 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
 
   /** Workers RPC: run one registered op. Never throws; errors come back as `{ ok: false, status }`. */
   async call(op: string, input: unknown, meta: RequestMeta): Promise<OpResult> {
+    if (this.demoOver()) return demoEndedResult();
     const recovery = await this.inRecovery();
     if (recovery) return recoveryOpResult(recovery);
     const misrouted = await this.checkRoute(meta.doName);
     if (misrouted) return misrouted;
+    if (
+      this.demoEnds !== null &&
+      meta.method !== "GET" &&
+      op !== "auth.logout" &&
+      this.ctx.storage.sql.databaseSize > DEMO_MAX_DATABASE_BYTES
+    )
+      return {
+        ok: false,
+        status: 413,
+        error: "This demo is full. Start over to get a fresh one.",
+        details: { demo: "limit" },
+        headers: [],
+      };
     tagErrors({ op, route: `${meta.method} ${routeOf(meta.url)}` });
     const result = await executeOp(
       {
@@ -819,6 +964,13 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
         headers: [["content-type", "application/json; charset=utf-8"]],
         body: JSON.stringify({ ok: false, recovery: true, error: recoveryMessage(recovery) }),
       };
+    // The demo has no passwords, two-factor or connected apps: only "who am I" is answered.
+    if (this.config.runtimeEnv.demo && new URL(request.url).pathname !== "/api/auth/get-session")
+      return {
+        status: 403,
+        headers: [["content-type", "application/json; charset=utf-8"]],
+        body: JSON.stringify({ ok: false, demo: "off", error: demoOff("This").message }),
+      };
     return forwardAuthRequest(this.services, request);
   }
 
@@ -827,6 +979,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
    * emailed in by a team member becomes an expense draft to review, or an upload.
    */
   async receiveReceiptEmail(email: InboundReceiptEmail): Promise<IngestResult> {
+    if (this.config.runtimeEnv.demo)
+      return { ok: false, reason: "The demo doesn't receive email." };
     const recovery = await this.inRecovery();
     if (recovery) return { ok: false, reason: recoveryMessage(recovery) };
     return ingestReceiptEmail(this.services, email);
@@ -837,7 +991,7 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
    * browser's push subscription) or their password changed (null: all of theirs).
    */
   async stopPush(userSourceId: string, endpoint: string | null): Promise<void> {
-    if (await this.inRecovery()) return;
+    if (this.demoOver() || (await this.inRecovery())) return;
     stopPush(this.db, userSourceId, endpoint);
   }
 
@@ -846,6 +1000,8 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
     input: RecoveryInput | null,
     meta: Pick<RequestMeta, "clientIp">,
   ): Promise<RecoveryResponse> {
+    if (this.config.runtimeEnv.demo)
+      return { status: 404, body: { ok: false, error: "Not found" } };
     return handleRecovery(await this.inRecovery(), input, {
       sqlite: this.sqlite,
       clientIp: meta.clientIp,

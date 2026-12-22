@@ -17,6 +17,7 @@ import { clientPortalDownloadOps } from "./client-portal-download";
 import { clientPortalPayOps } from "./client-portal-pay";
 import { clientPortalSavedPayOps } from "./client-portal-saved-pay";
 import { clientPortalTeamOps } from "./client-portal-team";
+import * as demo from "./demo";
 import { documentCommentOps } from "./document-comments";
 import { domainOps } from "./domain";
 import { freshbooksImportOps } from "./freshbooks-import";
@@ -39,6 +40,7 @@ export const ops = {
   "system.notFound": system.notFound,
   "system.errorTrackingTest": system.errorTrackingTest,
   "system.runAlarm": system.runAlarm,
+  "demo.outbox": demo.outbox,
   "setup.status": setup.setupStatus,
   "setup.complete": setup.completeSetup,
   "setup.offsiteList": setup.offsiteList,

@@ -40,22 +40,38 @@ export const SETTINGS_NAV_ITEMS = [
 
 export type SettingsSectionId = (typeof SETTINGS_NAV_ITEMS)[number]["id"];
 
+/** Off in the public demo (docs/demo.md); the server refuses them too. */
+const NOT_IN_DEMO: ReadonlySet<string> = new Set([
+  "import",
+  "ai",
+  "mcp",
+  "webhooks",
+  "oidc",
+  "backups",
+]);
+
 /** Filters settings menu items by role: Backups and Single Sign-On are owner-only; Webhooks is owner/admin-only. */
-export function visibleSettingsNavItems(permissions?: {
-  role?: string | null;
-  level?: number | null;
-}): SettingsNavItem[] {
+export function visibleSettingsNavItems(
+  permissions?: {
+    role?: string | null;
+    level?: number | null;
+  },
+  demo = false,
+): SettingsNavItem[] {
   const isOwner = permissions?.role === "owner";
   const isAdmin = (permissions?.level ?? 0) >= ROLE_DEFINITIONS.admin.level;
   return SETTINGS_NAV_ITEMS.filter(
-    (s) => ((s.id !== "backups" && s.id !== "oidc") || isOwner) && (s.id !== "webhooks" || isAdmin),
+    (s) =>
+      ((s.id !== "backups" && s.id !== "oidc") || isOwner) &&
+      (s.id !== "webhooks" || isAdmin) &&
+      !(demo && NOT_IN_DEMO.has(s.id)),
   );
 }
 
 export function SettingsSectionNav({ current }: { current: string }) {
   const navigate = useNavigate();
   const session = useSession();
-  const list = visibleSettingsNavItems(session.state?.permissions);
+  const list = visibleSettingsNavItems(session.state?.permissions, Boolean(session.state?.demo));
   const navRef = useRef<HTMLElement>(null);
 
   useEffect(() => {

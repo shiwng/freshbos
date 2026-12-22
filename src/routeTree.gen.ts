@@ -19,6 +19,7 @@ import { Route as appBankingRouteImport } from "./routes/app/banking"
 import { Route as appBillsRouteImport } from "./routes/app/bills"
 import { Route as appCheckoutLinksRouteImport } from "./routes/app/checkout-links"
 import { Route as appClientsRouteImport } from "./routes/app/clients"
+import { Route as appDemoOutboxRouteImport } from "./routes/app/demo-outbox"
 import { Route as appEstimatesRouteImport } from "./routes/app/estimates"
 import { Route as appExpensesRouteImport } from "./routes/app/expenses"
 import { Route as appInvoicesRouteImport } from "./routes/app/invoices"
@@ -137,6 +138,10 @@ import { Route as ApiDashboardLayoutRouteImport } from "./routes/api/dashboard/l
 import { Route as ApiDashboardRevenueExpensesRouteImport } from "./routes/api/dashboard/revenue-expenses"
 import { Route as ApiDashboardUnbilledTimeRouteImport } from "./routes/api/dashboard/unbilled-time"
 import { Route as ApiDashboardWidgetsRouteImport } from "./routes/api/dashboard/widgets"
+import { Route as ApiDemoEndRouteImport } from "./routes/api/demo/end"
+import { Route as ApiDemoOutboxRouteImport } from "./routes/api/demo/outbox"
+import { Route as ApiDemoStartRouteImport } from "./routes/api/demo/start"
+import { Route as ApiDemoStatusRouteImport } from "./routes/api/demo/status"
 import { Route as ApiEmailsSendRouteImport } from "./routes/api/emails/send"
 import { Route as ApiEmailsTemplatesRouteImport } from "./routes/api/emails/templates"
 import { Route as ApiEstimatesListRouteImport } from "./routes/api/estimates/list"
@@ -427,6 +432,11 @@ const appCheckoutLinksRoute = appCheckoutLinksRouteImport.update({
 const appClientsRoute = appClientsRouteImport.update({
   id: "/clients",
   path: "/clients",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const appDemoOutboxRoute = appDemoOutboxRouteImport.update({
+  id: "/demo-outbox",
+  path: "/demo-outbox",
   getParentRoute: () => rootRouteImport,
 } as any)
 const appEstimatesRoute = appEstimatesRouteImport.update({
@@ -1028,6 +1038,26 @@ const ApiDashboardWidgetsRoute = ApiDashboardWidgetsRouteImport.update({
   id: "/widgets",
   path: "/widgets",
   getParentRoute: () => ApiDashboardRoute,
+} as any)
+const ApiDemoEndRoute = ApiDemoEndRouteImport.update({
+  id: "/api/demo/end",
+  path: "/api/demo/end",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDemoOutboxRoute = ApiDemoOutboxRouteImport.update({
+  id: "/api/demo/outbox",
+  path: "/api/demo/outbox",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDemoStartRoute = ApiDemoStartRouteImport.update({
+  id: "/api/demo/start",
+  path: "/api/demo/start",
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiDemoStatusRoute = ApiDemoStatusRouteImport.update({
+  id: "/api/demo/status",
+  path: "/api/demo/status",
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiEmailsSendRoute = ApiEmailsSendRouteImport.update({
   id: "/send",
@@ -2401,6 +2431,7 @@ export interface FileRoutesByFullPath {
   "/bills": typeof appBillsRoute
   "/checkout-links": typeof appCheckoutLinksRoute
   "/clients": typeof appClientsRoute
+  "/demo-outbox": typeof appDemoOutboxRoute
   "/estimates": typeof appEstimatesRoute
   "/expenses": typeof appExpensesRoute
   "/invoices": typeof appInvoicesRoute
@@ -2519,6 +2550,10 @@ export interface FileRoutesByFullPath {
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
   "/api/dashboard/widgets": typeof ApiDashboardWidgetsRoute
+  "/api/demo/end": typeof ApiDemoEndRoute
+  "/api/demo/outbox": typeof ApiDemoOutboxRoute
+  "/api/demo/start": typeof ApiDemoStartRoute
+  "/api/demo/status": typeof ApiDemoStatusRoute
   "/api/emails/send": typeof ApiEmailsSendRoute
   "/api/emails/templates": typeof ApiEmailsTemplatesRoute
   "/api/estimates/list": typeof ApiEstimatesListRoute
@@ -2772,6 +2807,7 @@ export interface FileRoutesByTo {
   "/bills": typeof appBillsRoute
   "/checkout-links": typeof appCheckoutLinksRoute
   "/clients": typeof appClientsRoute
+  "/demo-outbox": typeof appDemoOutboxRoute
   "/estimates": typeof appEstimatesRoute
   "/expenses": typeof appExpensesRoute
   "/invoices": typeof appInvoicesRoute
@@ -2890,6 +2926,10 @@ export interface FileRoutesByTo {
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
   "/api/dashboard/widgets": typeof ApiDashboardWidgetsRoute
+  "/api/demo/end": typeof ApiDemoEndRoute
+  "/api/demo/outbox": typeof ApiDemoOutboxRoute
+  "/api/demo/start": typeof ApiDemoStartRoute
+  "/api/demo/status": typeof ApiDemoStatusRoute
   "/api/emails/send": typeof ApiEmailsSendRoute
   "/api/emails/templates": typeof ApiEmailsTemplatesRoute
   "/api/estimates/list": typeof ApiEstimatesListRoute
@@ -3144,6 +3184,7 @@ export interface FileRoutesById {
   "/bills": typeof appBillsRoute
   "/checkout-links": typeof appCheckoutLinksRoute
   "/clients": typeof appClientsRoute
+  "/demo-outbox": typeof appDemoOutboxRoute
   "/estimates": typeof appEstimatesRoute
   "/expenses": typeof appExpensesRoute
   "/invoices": typeof appInvoicesRoute
@@ -3262,6 +3303,10 @@ export interface FileRoutesById {
   "/api/dashboard/revenue-expenses": typeof ApiDashboardRevenueExpensesRoute
   "/api/dashboard/unbilled-time": typeof ApiDashboardUnbilledTimeRoute
   "/api/dashboard/widgets": typeof ApiDashboardWidgetsRoute
+  "/api/demo/end": typeof ApiDemoEndRoute
+  "/api/demo/outbox": typeof ApiDemoOutboxRoute
+  "/api/demo/start": typeof ApiDemoStartRoute
+  "/api/demo/status": typeof ApiDemoStatusRoute
   "/api/emails/send": typeof ApiEmailsSendRoute
   "/api/emails/templates": typeof ApiEmailsTemplatesRoute
   "/api/estimates/list": typeof ApiEstimatesListRoute
@@ -3517,6 +3562,7 @@ export interface FileRouteTypes {
     | "/bills"
     | "/checkout-links"
     | "/clients"
+    | "/demo-outbox"
     | "/estimates"
     | "/expenses"
     | "/invoices"
@@ -3635,6 +3681,10 @@ export interface FileRouteTypes {
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
     | "/api/dashboard/widgets"
+    | "/api/demo/end"
+    | "/api/demo/outbox"
+    | "/api/demo/start"
+    | "/api/demo/status"
     | "/api/emails/send"
     | "/api/emails/templates"
     | "/api/estimates/list"
@@ -3888,6 +3938,7 @@ export interface FileRouteTypes {
     | "/bills"
     | "/checkout-links"
     | "/clients"
+    | "/demo-outbox"
     | "/estimates"
     | "/expenses"
     | "/invoices"
@@ -4006,6 +4057,10 @@ export interface FileRouteTypes {
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
     | "/api/dashboard/widgets"
+    | "/api/demo/end"
+    | "/api/demo/outbox"
+    | "/api/demo/start"
+    | "/api/demo/status"
     | "/api/emails/send"
     | "/api/emails/templates"
     | "/api/estimates/list"
@@ -4259,6 +4314,7 @@ export interface FileRouteTypes {
     | "/bills"
     | "/checkout-links"
     | "/clients"
+    | "/demo-outbox"
     | "/estimates"
     | "/expenses"
     | "/invoices"
@@ -4377,6 +4433,10 @@ export interface FileRouteTypes {
     | "/api/dashboard/revenue-expenses"
     | "/api/dashboard/unbilled-time"
     | "/api/dashboard/widgets"
+    | "/api/demo/end"
+    | "/api/demo/outbox"
+    | "/api/demo/start"
+    | "/api/demo/status"
     | "/api/emails/send"
     | "/api/emails/templates"
     | "/api/estimates/list"
@@ -4631,6 +4691,7 @@ export interface RootRouteChildren {
   appBillsRoute: typeof appBillsRoute
   appCheckoutLinksRoute: typeof appCheckoutLinksRoute
   appClientsRoute: typeof appClientsRoute
+  appDemoOutboxRoute: typeof appDemoOutboxRoute
   appEstimatesRoute: typeof appEstimatesRoute
   appExpensesRoute: typeof appExpensesRoute
   appInvoicesRoute: typeof appInvoicesRoute
@@ -4737,6 +4798,10 @@ export interface RootRouteChildren {
   ApiClientsListRoute: typeof ApiClientsListRoute
   ApiClientsPickRoute: typeof ApiClientsPickRoute
   ApiCreditNotesListRoute: typeof ApiCreditNotesListRoute
+  ApiDemoEndRoute: typeof ApiDemoEndRoute
+  ApiDemoOutboxRoute: typeof ApiDemoOutboxRoute
+  ApiDemoStartRoute: typeof ApiDemoStartRoute
+  ApiDemoStatusRoute: typeof ApiDemoStatusRoute
   ApiEstimatesListRoute: typeof ApiEstimatesListRoute
   ApiEstimatesNextNumberRoute: typeof ApiEstimatesNextNumberRoute
   ApiEstimatesRecentRoute: typeof ApiEstimatesRecentRoute
@@ -4909,6 +4974,13 @@ declare module "@tanstack/react-router" {
       path: "/clients"
       fullPath: "/clients"
       preLoaderRoute: typeof appClientsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/demo-outbox": {
+      id: "/demo-outbox"
+      path: "/demo-outbox"
+      fullPath: "/demo-outbox"
+      preLoaderRoute: typeof appDemoOutboxRouteImport
       parentRoute: typeof rootRouteImport
     }
     "/estimates": {
@@ -5736,6 +5808,34 @@ declare module "@tanstack/react-router" {
       fullPath: "/api/dashboard/widgets"
       preLoaderRoute: typeof ApiDashboardWidgetsRouteImport
       parentRoute: typeof ApiDashboardRoute
+    }
+    "/api/demo/end": {
+      id: "/api/demo/end"
+      path: "/api/demo/end"
+      fullPath: "/api/demo/end"
+      preLoaderRoute: typeof ApiDemoEndRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/demo/outbox": {
+      id: "/api/demo/outbox"
+      path: "/api/demo/outbox"
+      fullPath: "/api/demo/outbox"
+      preLoaderRoute: typeof ApiDemoOutboxRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/demo/start": {
+      id: "/api/demo/start"
+      path: "/api/demo/start"
+      fullPath: "/api/demo/start"
+      preLoaderRoute: typeof ApiDemoStartRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    "/api/demo/status": {
+      id: "/api/demo/status"
+      path: "/api/demo/status"
+      fullPath: "/api/demo/status"
+      preLoaderRoute: typeof ApiDemoStatusRouteImport
+      parentRoute: typeof rootRouteImport
     }
     "/api/emails/send": {
       id: "/api/emails/send"
@@ -8387,6 +8487,7 @@ const rootRouteChildren: RootRouteChildren = {
   appBillsRoute: appBillsRoute,
   appCheckoutLinksRoute: appCheckoutLinksRoute,
   appClientsRoute: appClientsRoute,
+  appDemoOutboxRoute: appDemoOutboxRoute,
   appEstimatesRoute: appEstimatesRoute,
   appExpensesRoute: appExpensesRoute,
   appInvoicesRoute: appInvoicesRoute,
@@ -8494,6 +8595,10 @@ const rootRouteChildren: RootRouteChildren = {
   ApiClientsListRoute: ApiClientsListRoute,
   ApiClientsPickRoute: ApiClientsPickRoute,
   ApiCreditNotesListRoute: ApiCreditNotesListRoute,
+  ApiDemoEndRoute: ApiDemoEndRoute,
+  ApiDemoOutboxRoute: ApiDemoOutboxRoute,
+  ApiDemoStartRoute: ApiDemoStartRoute,
+  ApiDemoStatusRoute: ApiDemoStatusRoute,
   ApiEstimatesListRoute: ApiEstimatesListRoute,
   ApiEstimatesNextNumberRoute: ApiEstimatesNextNumberRoute,
   ApiEstimatesRecentRoute: ApiEstimatesRecentRoute,

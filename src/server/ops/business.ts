@@ -106,7 +106,7 @@ export const listBusinesses = defineOp({
       data,
       current,
       activeBusiness: data.find((b) => b.current) ?? null,
-      canCreate: mayCreateBusiness(auth),
+      canCreate: !ctx.env.demo && mayCreateBusiness(auth),
     };
   },
 });

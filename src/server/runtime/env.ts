@@ -9,6 +9,7 @@
 import { z } from "zod";
 import { SENTRY_DSN_PATTERN } from "../../shared/error-tracking";
 import { STRIPE_API_BASE } from "../stripe";
+import { demoConfig, demoVars } from "../demo/config";
 import type { RuntimeEnv } from "../app-context";
 
 /** Optional vars and secrets. Bindings (FILES, EMAIL, AI) come from .cloudflare/types (`cf workers types`). */
@@ -91,6 +92,17 @@ export type FreshbosVars = {
   SENTRY_SAMPLE_RATE?: string;
   /** Share of requests traced, 0 to 1 (default 0: tracing off). */
   SENTRY_TRACES_SAMPLE_RATE?: string;
+  /** "1" makes this Worker the public demo (docs/demo.md). Never set it on an install with real books. */
+  DEMO_MODE?: string;
+  /** Demo mode: hours until a visitor's demo deletes itself (default 4). */
+  DEMO_TTL_HOURS?: string;
+  /** Demo mode: most demos at once (default 200). */
+  DEMO_MAX_ACTIVE?: string;
+  /** Demo mode: most demos one IP address may start in a day (default 5). */
+  DEMO_MAX_PER_IP_PER_DAY?: string;
+  /** Demo mode: Cloudflare Turnstile's keys. Without both, no demo can be started. */
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
 };
 
 declare global {
@@ -196,6 +208,15 @@ const VarsSchema = z
       "GOOGLE_DRIVE_API_BASE_URL must be an absolute http(s) URL, e.g. http://localhost:4394",
     ),
     OIDC_ALLOW_LOCALHOST: optionalString,
+    DEMO_MODE: optionalString,
+    DEMO_TTL_HOURS: optionalString.refine(
+      (v) => v === undefined || (/^\d{1,3}(\.\d+)?$/.test(v) && Number(v) > 0 && Number(v) <= 168),
+      "DEMO_TTL_HOURS must be a number of hours above 0, up to 168",
+    ),
+    DEMO_MAX_ACTIVE: numeric("DEMO_MAX_ACTIVE"),
+    DEMO_MAX_PER_IP_PER_DAY: numeric("DEMO_MAX_PER_IP_PER_DAY"),
+    TURNSTILE_SITE_KEY: optionalString,
+    TURNSTILE_SECRET_KEY: optionalString,
   })
   .superRefine((v, ctx) => {
     // A fake Stripe is for development and tests only: a production Worker must talk to Stripe.
@@ -278,6 +299,7 @@ export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
     );
   }
   const v = parsed.data;
+  const demo = demoConfig(v, v.ENVIRONMENT !== "development");
   const config: RuntimeConfig = {
     runtimeEnv: {
       runtime: "worker",
@@ -303,6 +325,21 @@ export function loadRuntimeConfig(env: WorkerEnv): RuntimeConfig {
     settingsEncryptionKey: v.SETTINGS_ENCRYPTION_KEY ?? null,
     vars,
   };
+  if (demo) {
+    // The public demo: no install-wide keys, tokens or setup, whatever the Worker was given.
+    config.vars = demoVars(vars);
+    config.adminSeedToken = null;
+    config.backupToken = null;
+    config.runtimeEnv = {
+      ...config.runtimeEnv,
+      stripeSecretKey: null,
+      stripeWebhookSecret: null,
+      stripePublishableKey: null,
+      vars: config.vars,
+      setupToken: null,
+      demo,
+    };
+  }
   cache.set(env, config);
   return config;
 }

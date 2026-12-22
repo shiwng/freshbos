@@ -124,6 +124,7 @@ Owners see a banner when a new release is out, and your copy gets a weekly **Upd
 - [Configuration](docs/configuration.md): environment variables, email, Stripe, PayPal
 - [Error tracking with Sentry](docs/configuration.md#error-tracking-sentry): optional, off unless you set your own `SENTRY_DSN`
 - [Off-site backups](docs/offsite-backups.md): automatic, encrypted copies in Google Drive, R2 (another account), Backblaze B2 or AWS S3
+- [Running a public demo](docs/demo.md): a separate Worker where every visitor gets a throwaway business
 - [Updating](docs/updating.md)
 - [Importing from FreshBooks](docs/importing-from-freshbooks.md) and [FreshBooks feature parity](docs/freshbooks-parity.md)
 - [Multiple businesses](docs/multiple-businesses.md): creating, switching, inviting existing logins

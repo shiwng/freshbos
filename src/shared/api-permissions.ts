@@ -332,6 +332,8 @@ export function checkApiEndpointPermission(
     // Each member's own dashboard layout (widget order and hidden widgets, #567).
     pathname === "/api/dashboard/layout" ||
     pathname === "/api/team-members/roles" ||
+    // The public demo's outbox, in the visitor's own demo (docs/demo.md); 404 on other installs.
+    pathname === "/api/demo/outbox" ||
     (pathname === "/api/business-profile" && method === "GET") ||
     // Starting a business of your own (#755) changes nothing in this one; the op checks Create New
     // Business Entities.

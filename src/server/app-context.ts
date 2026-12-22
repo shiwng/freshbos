@@ -9,6 +9,9 @@ import type { DatabaseClient, SqliteDatabase } from "../db/d1-adapter";
 import { eq } from "drizzle-orm";
 import { appEvents, invoices } from "../db/schema";
 import { APP_NAME } from "../shared/app-info";
+import type { DemoConfig } from "./demo/config";
+import { captureDemoEmail } from "./demo/outbox";
+import { demoFileStorage } from "./demo/uploads";
 import type { FileStorage } from "./file-storage";
 import { queueNotificationEmails } from "./notifications/notification-emails";
 import { queueWebhookEvents } from "./webhooks/webhooks";
@@ -55,6 +58,8 @@ export type RuntimeEnv = {
   setupProtection?: "token" | "code" | "off";
   /** SETUP_TOKEN, when set. */
   setupToken?: string | null;
+  /** The public demo's settings (DEMO_MODE=1, docs/demo.md). Unset on every normal install. */
+  demo?: DemoConfig | null;
 };
 
 /**
@@ -180,8 +185,14 @@ function withInvoiceBalance(
   }
 }
 
-export function createServices(deps: AppDeps): AppServices {
+export function createServices(given: AppDeps): AppServices {
   let insertsSincePrune = 0;
+  let deps = given;
+  if (deps.env.demo) {
+    // The public demo: mail goes to the in-app outbox, and uploads are capped.
+    captureDemoEmail(deps.db, deps.sqlite);
+    deps = { ...deps, storage: demoFileStorage(deps.storage, deps.sqlite) };
+  }
   // Logo bytes for PDFs and portal links in document emails.
   configureDocumentAssets(deps.db, {
     storage: deps.storage,

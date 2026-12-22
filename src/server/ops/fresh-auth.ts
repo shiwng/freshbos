@@ -61,6 +61,9 @@ export async function requireFreshOwnerAuth(
   },
 ): Promise<{ userSourceId: string }> {
   const session = requireOwnerSession(ctx, opts.what, opts.feature);
+  // A demo login has no password. What a password mostly guards (backups, single sign-on) is off
+  // there (src/server/demo/policy.ts); its own test keys are the visitor's to change.
+  if (ctx.env.demo) return { userSourceId: session.userSourceId };
   const identity = ctx.services.identity;
   if (
     !rateLimit(ctx.sqlite, `backup-auth:${session.userSourceId}`, 10, FIFTEEN_MIN) ||

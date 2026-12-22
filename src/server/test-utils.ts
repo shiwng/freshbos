@@ -143,6 +143,18 @@ export function createTestApp(
   const vars: Record<string, string> = env.production ? {} : { ENVIRONMENT: "development" };
   if (env.appUrl) vars.APP_URL = env.appUrl;
   if (env.allowedOrigins.length) vars.ALLOWED_ORIGINS = env.allowedOrigins.join(",");
+  if (env.demo) {
+    const { ttlMs, maxActive, maxPerIpPerDay, turnstile } = env.demo;
+    Object.assign(vars, {
+      DEMO_MODE: "1",
+      DEMO_TTL_HOURS: String(ttlMs / 3_600_000),
+      DEMO_MAX_ACTIVE: String(maxActive),
+      DEMO_MAX_PER_IP_PER_DAY: String(maxPerIpPerDay),
+      ...(turnstile
+        ? { TURNSTILE_SITE_KEY: turnstile.siteKey, TURNSTILE_SECRET_KEY: turnstile.secretKey }
+        : {}),
+    });
+  }
   // The Worker reads the same secret (refuseWrongAdminToken) as the Durable Object.
   if (options.adminToken) vars.ADMIN_SEED_TOKEN = options.adminToken;
   const backend: StartBackend = {

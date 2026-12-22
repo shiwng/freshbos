@@ -28,6 +28,8 @@ import { executeOp } from "./ops/execute";
 import { invokeDirectory } from "./directory/service";
 import type { DirectoryMethod } from "./directory/service";
 import type { TestDirectory } from "./directory/test-directory";
+import { seedDemo } from "./demo/seed";
+import type { DemoSeedInput } from "./demo/seed";
 import { ingestReceiptEmail } from "./receipts/inbox";
 import type { InboundReceiptEmail } from "./receipts/types";
 import type { RequestMeta } from "./ops/types";
@@ -164,6 +166,14 @@ const databaseNamespace = {
           rpcCopy(carry),
           backend().services.recordEvent,
         ),
+      // The public demo (src/server/demo): the object's own lifecycle is in lifecycle.test.ts.
+      startDemo: async ({ doName: _doName, ...input }: DemoSeedInput & { doName: string }) =>
+        seedDemo(backend().services, rpcCopy(input)),
+      endDemo: async () => {
+        const world = currentBackend()!.world!;
+        world.directory.service.endDemo(name.replace(/^business:/, ""));
+        world.backends.delete(name);
+      },
       receiveReceiptEmail: async (email: InboundReceiptEmail) =>
         rpcCopy(await ingestReceiptEmail(backend().services, rpcCopy(email))),
     };

@@ -23,6 +23,7 @@ import { BodyTooLargeError, readLimitedText } from "./request-body";
 import { businessTarget, personsBusiness } from "./business-routing";
 import type { BusinessTarget } from "./business-routing";
 import { BUSINESS_COOKIE, CLEAR_BUSINESS_COOKIE, NOT_MEMBER_HEADER } from "./business-id";
+import { demoEndedResult } from "./demo/lifecycle";
 import { PRIMARY_DO_NAME } from "./directory/identity";
 
 /** Default JSON body limit; uploads use `UPLOAD_BODY_LIMIT`. */
@@ -129,6 +130,11 @@ function withClearedCookie<T>(result: OpResult<T>): OpResult<T> {
   return { ...result, headers: [...result.headers, ["Set-Cookie", CLEAR_BUSINESS_COOKIE]] };
 }
 
+/** No such business. In the public demo that is one that has ended (docs/demo.md). */
+function unknownBusiness(): OpResult<never> {
+  return loadRuntimeConfig(env).runtimeEnv.demo ? demoEndedResult() : UNKNOWN_BUSINESS;
+}
+
 const UNKNOWN_BUSINESS: OpResult<never> = {
   ok: false,
   status: 404,
@@ -167,13 +173,14 @@ async function routedCall<K extends OpName>(
   const reachable = ALWAYS_REACHABLE.has(op);
   // Signing in, checking the session, signing out and the business list always work (#693, #748):
   // a tab or cookie naming a business that's gone moves to one the person belongs to.
-  if (!target) return reachable ? fallBack(request, null, op, input, method) : UNKNOWN_BUSINESS;
+  if (!target) return reachable ? fallBack(request, null, op, input, method) : unknownBusiness();
   if (target.staleCookie) return fallBack(request, null, op, input, method);
   const result = await callAt(request, target, op, input, method);
   // A business the person no longer belongs to: forget it and use one they do.
   const denied =
     (!result.ok && result.status === 403 && result.details?.business === "denied") ||
-    result.headers.some(([name]) => name === NOT_MEMBER_HEADER);
+    result.headers.some(([name]) => name === NOT_MEMBER_HEADER) ||
+    (!result.ok && result.status === 410 && result.details?.demo === "ended");
   if (denied && (target.source === "cookie" || reachable)) {
     await result.body?.cancel();
     return fallBack(request, target.businessId, op, input, method);

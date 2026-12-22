@@ -6,6 +6,8 @@
  * - Responses are minimal DTOs: no raw rows, no client records, no internal ids.
  * - Online payment only exists when Stripe is configured, and only goes through Stripe Checkout.
  */
+import { isDemoDatabase } from "../demo/outbox";
+import { isStripeTestKey } from "../demo/policy";
 import { PRIMARY_DO_NAME } from "../directory/identity";
 import { writeSettingsSection } from "../settings-store";
 import { eq } from "drizzle-orm";
@@ -110,6 +112,8 @@ export function getStripeConfig(
   const secretKey =
     services.env.stripeSecretKey ?? stringOrNull(settings.payments?.stripeSecretKey);
   if (!secretKey) return null;
+  // The public demo never uses a live key, however it got there.
+  if (services.env.demo && !isStripeTestKey(secretKey)) return null;
   const webhookSecret =
     services.env.stripeWebhookSecret ?? stringOrNull(settings.payments?.stripeWebhookSecret);
   // A development server may talk to a fake Stripe (STRIPE_API_BASE_URL); production never does.
@@ -132,6 +136,7 @@ const PUBLISHABLE_KEY = /^pk_(live|test)_[A-Za-z0-9]+$/;
 export function getStripePublishableKey(services: Pick<AppServices, "db" | "env">): string | null {
   if (services.env.stripePublishableKey) return services.env.stripePublishableKey;
   const key = stringOrNull(settingsOf(services).payments?.stripePublishableKey);
+  if (services.env.demo && !isStripeTestKey(key)) return null;
   return key && PUBLISHABLE_KEY.test(key) ? key : null;
 }
 
@@ -185,6 +190,8 @@ export function getPayPalConfig(services: Pick<AppServices, "db">): PayPalConfig
   const clientId = stringOrNull(payments.paypalClientId);
   const clientSecret = stringOrNull(payments.paypalClientSecret);
   if (!clientId || !clientSecret) return null;
+  // The public demo only uses PayPal's sandbox.
+  if (payments.paypalSandbox !== true && isDemoDatabase(services.db)) return null;
   return {
     clientId,
     clientSecret,

@@ -9,6 +9,7 @@ import handler from "@tanstack/react-start/server-entry";
 import { env } from "cloudflare:workers";
 
 import { createCspNonce, withDocumentHeaders } from "./server/document-headers";
+import { guardDemoEgress } from "./server/demo/egress";
 import { handleWellKnown } from "./server/auth/forward";
 import { instrumentDurableObject, withErrorTracking } from "./server/observability/sentry";
 import { withErrorTrackingMeta } from "./server/observability/browser-config";
@@ -20,6 +21,9 @@ import { FreshbosDatabaseDO as DatabaseDO } from "./server/runtime/database-do";
 import { FreshbosDirectoryDO as DirectoryDO } from "./server/directory/directory-do";
 
 const workerEnv = env as unknown as Record<string, unknown>;
+
+// The public demo only (DEMO_MODE): outbound requests go to a short list of hosts (docs/demo.md).
+guardDemoEgress(workerEnv);
 
 export const FreshbosDatabaseDO = instrumentDurableObject(workerEnv, DatabaseDO);
 export const FreshbosDirectoryDO = instrumentDurableObject(workerEnv, DirectoryDO);

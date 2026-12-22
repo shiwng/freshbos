@@ -7,6 +7,7 @@ import { users } from "../../db/schema";
 import type { AppServices, RuntimeEnv } from "../app-context";
 import { ROLE_DEFINITIONS, getPrimaryBusiness, listTeamMembers } from "../services/auth-service";
 import type { TeamMemberRecord } from "../services/auth-service";
+import { demoExpiry } from "../demo/seed-state";
 import { getBusinessProfile } from "../settings-store";
 import type { RequestMeta } from "./types";
 
@@ -60,8 +61,10 @@ export function toSessionUser(
 
 /** True when no owner account can sign in yet (fresh install, or an import without an owner password). */
 export async function computeNeedsSetup(
-  services: Pick<AppServices, "db" | "identity">,
+  services: Pick<AppServices, "db" | "identity"> & { env?: AppServices["env"] },
 ): Promise<boolean> {
+  // Nobody sets up the public demo: visitors start one of their own (docs/demo.md).
+  if (services.env?.demo) return false;
   const owners = listTeamMembers(services.db).filter(
     (m) => m.role === "owner" && !INACTIVE_STATUSES.has(m.status),
   );
@@ -82,6 +85,7 @@ export async function buildSessionPayload(services: AppServices, member: TeamMem
       business: null,
       permissions: null,
       needsSetup: await computeNeedsSetup(services),
+      ...(services.env.demo ? { demo: { expiresAt: null } } : {}),
     };
   }
   const biz = getPrimaryBusiness(services.db);
@@ -97,6 +101,7 @@ export async function buildSessionPayload(services: AppServices, member: TeamMem
     level: member.level,
     roles: Object.values(ROLE_DEFINITIONS),
     needsSetup: false,
+    ...(services.env.demo ? { demo: { expiresAt: demoExpiry(services.sqlite) } } : {}),
   };
 }
 

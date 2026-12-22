@@ -61,6 +61,8 @@ export const Route = createFileRoute("/api/auth/oidc/callback")({
             ["Set-Cookie", oidcErrorCookie(message, Boolean(secure))],
           ]);
 
+        // The public demo has no single sign-on (docs/demo.md).
+        if (runtimeEnv.demo) return failWith("/login", "Single sign-on isn't part of the demo.");
         const params = new URL(request.url).searchParams;
         const providerError = params.get("error")?.trim();
         if (providerError) return failWith("/login", safeProviderError(providerError));
