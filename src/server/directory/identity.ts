@@ -19,10 +19,12 @@ import { users } from "../../db/schema";
 import { APP_NAME } from "../../shared/app-info";
 import { sha256Hex } from "../security/passwords";
 import {
+  activateInvitedMember,
   getPrimaryBusiness,
   getTeamMemberByUserId,
   listTeamMembers,
   touchLastLogin,
+  updateTeamMemberRecord,
 } from "../services/auth-service";
 import { INACTIVE_STATUSES } from "../ops/session";
 import type { AppServices } from "../app-context";
@@ -469,6 +471,12 @@ export function createIdentity(deps: Deps) {
     },
     rateLimit: (key: string, limit: number, windowMs: number) =>
       dir.rateLimit(key, limit, windowMs),
+    rateLimitTake: (key: string, limit: number, windowMs: number) =>
+      dir.rateLimitTake(key, limit, windowMs),
+    rateLimitRelease: (key: string) => dir.rateLimitRelease(key),
+    async membershipStatus(userId: string) {
+      return dir.membershipStatus(await businessId(), userId);
+    },
     rateLimitReached: (key: string, limit: number) => dir.rateLimitReached(key, limit),
     resetRateLimit: (key: string) => dir.resetRateLimit(key),
     startEmailVerification: (userId: string, sentBy: string) =>
@@ -549,7 +557,7 @@ export type Identity = ReturnType<typeof createIdentity>;
  * noted on the member.
  */
 export async function forwardAuthRequest(
-  services: Pick<AppServices, "identity" | "recordEvent" | "db">,
+  services: Pick<AppServices, "identity" | "recordEvent" | "db" | "recordAuthEventIn">,
   request: SerializedRequest,
 ): Promise<SerializedResponse> {
   let opts: { businessId: string; inactiveUserIds: string[] } | undefined;
@@ -561,15 +569,76 @@ export async function forwardAuthRequest(
   const { response, events } = await services.identity.authRequest(request, opts);
   for (const event of events) {
     const userId = event.payload.userSourceId;
-    // The request may name any business (a header, ?business=, the cookie): a person's events go
-    // only into the audit log of a business they're on the team of.
-    if (typeof userId === "string") {
-      const member = getTeamMemberByUserId(services.db, userId);
-      if (!member || member.status === "Deleted") continue;
+    if (recordMemberAuthEvent(services, event)) {
+      if (event.type === "auth.login" && typeof userId === "string")
+        await completeInviteAfterTwoFactor(services, userId);
+      continue;
     }
-    services.recordEvent(event.type, event.source, event.payload);
-    if (event.type === "auth.login" && typeof userId === "string")
-      touchLastLogin(services.db, userId);
+    // The request may name any business (a header, ?business=, the cookie): a person's events go
+    // only into the audit log of a business they're on the team of. Not this one: the business
+    // they used last, so naming another business never keeps a change out of every log.
+    if (typeof userId === "string") await recordInOwnBusiness(services, userId, event);
   }
   return response;
+}
+
+/**
+ * Records a sign-in event here when the person it names (if any) is on this team: true when it
+ * was recorded.
+ */
+export function recordMemberAuthEvent(
+  services: Pick<AppServices, "recordEvent" | "db">,
+  event: { type: string; source: string; payload: Record<string, unknown> },
+): boolean {
+  const userId = event.payload.userSourceId;
+  if (typeof userId === "string") {
+    const member = getTeamMemberByUserId(services.db, userId);
+    if (!member || member.status === "Deleted") return false;
+  }
+  services.recordEvent(event.type, event.source, event.payload);
+  if (event.type === "auth.login" && typeof userId === "string")
+    touchLastLogin(services.db, userId);
+  return true;
+}
+
+async function recordInOwnBusiness(
+  services: Pick<AppServices, "identity" | "recordAuthEventIn">,
+  userId: string,
+  event: { type: string; source: string; payload: Record<string, unknown> },
+): Promise<void> {
+  if (!services.recordAuthEventIn) return;
+  try {
+    const memberships = (await services.identity.listBusinessesOf(userId))
+      .filter((b) => b.status === "active")
+      .sort((a, b) => String(b.lastUsedAt ?? "").localeCompare(String(a.lastUsedAt ?? "")));
+    const target = memberships[0];
+    if (!target) return;
+    const business = await services.identity.directory.resolveBusiness(target.businessId);
+    if (business) await services.recordAuthEventIn(business.doName, event);
+  } catch (err) {
+    console.warn("Couldn't record a sign-in event in the person's business:", err);
+  }
+}
+
+/**
+ * A two-factor sign-in finished for someone this business invited: the directory joined them
+ * once the code was right (its password step only waited), so the invitation is accepted here.
+ */
+async function completeInviteAfterTwoFactor(
+  services: Pick<AppServices, "identity" | "recordEvent" | "db">,
+  userId: string,
+): Promise<void> {
+  const member = getTeamMemberByUserId(services.db, userId);
+  if (member?.status !== "Invited") return;
+  if ((await services.identity.membershipStatus(userId)) !== "active") return;
+  activateInvitedMember(services.db, userId);
+  const own = await services.identity.nameOf(userId);
+  if (own) {
+    try {
+      updateTeamMemberRecord(services.db, userId, own);
+    } catch (err) {
+      console.warn("Couldn't take the member's own name:", err);
+    }
+  }
+  services.recordEvent("auth.invite_accepted", "auth-api", { userSourceId: userId });
 }

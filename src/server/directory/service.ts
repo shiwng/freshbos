@@ -47,6 +47,7 @@ import {
   createUserToken,
   durableRateLimit,
   durableRateLimitReached,
+  releaseDurableRateLimit,
   resetDurableRateLimit,
   getApiToken,
   getMeta,
@@ -1064,14 +1065,66 @@ export class DirectoryService {
         retryAfterSeconds: retryAfterOf(response),
       };
     if (!response.ok) return { ok: false, twoFactorRequired: false, cookies: [] };
-    this.addMembers(businessId, [userId], profile.roleLabel ?? null);
-    this.revokeBusinessInviteToken(businessId, userId);
     const body = (await response.json().catch(() => ({}))) as { twoFactorRedirect?: boolean };
+    if (body.twoFactorRedirect) {
+      // The password alone never joins: an invitation is accepted once the code is right too
+      // (completePendingJoins, after the two-factor sign-in).
+      this.deferJoin(businessId, userId, profile.roleLabel ?? null);
+    } else {
+      this.addMembers(businessId, [userId], profile.roleLabel ?? null);
+      this.revokeBusinessInviteToken(businessId, userId);
+    }
     return {
       ok: true,
       twoFactorRequired: Boolean(body.twoFactorRedirect),
       cookies: response.headers.getSetCookie(),
     };
+  }
+
+  /** Joining `businessId` waits for the person's two-factor code (signIn). */
+  private deferJoin(businessId: string, userId: string, roleLabel: string | null): void {
+    const row = this.sqlite
+      .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
+      .get(userId, businessId) as { status?: string } | undefined;
+    if (row?.status === "active") return;
+    const now = Date.now();
+    this.sqlite.prepare("DELETE FROM pending_joins WHERE expires_at <= ?").run(now);
+    this.sqlite
+      .prepare(
+        `INSERT INTO pending_joins (user_id, business_id, role_label, expires_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(user_id, business_id) DO UPDATE SET role_label = excluded.role_label, expires_at = excluded.expires_at`,
+      )
+      .run(userId, businessId, roleLabel, now + PENDING_JOIN_MS);
+  }
+
+  /**
+   * The person finished a two-factor sign-in: the businesses whose invitation their password
+   * sign-in was waiting to accept are joined now. A membership suspended meanwhile stays so.
+   */
+  private completePendingJoins(userId: string): void {
+    const now = Date.now();
+    const rows = this.sqlite
+      .prepare(
+        "SELECT business_id, role_label FROM pending_joins WHERE user_id = ? AND expires_at > ?",
+      )
+      .all(userId, now) as Array<{ business_id: string; role_label: string | null }>;
+    this.sqlite.prepare("DELETE FROM pending_joins WHERE user_id = ?").run(userId);
+    for (const row of rows) {
+      const current = this.sqlite
+        .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
+        .get(userId, row.business_id) as { status?: string } | undefined;
+      if (current && current.status !== "invited") continue;
+      this.addMembers(row.business_id, [userId], row.role_label);
+      this.revokeBusinessInviteToken(row.business_id, userId);
+    }
+  }
+
+  /** The person's membership status in `businessId` (active, invited, inactive), or null. */
+  membershipStatus(businessId: string, userId: string): string | null {
+    const row = this.sqlite
+      .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
+      .get(userId, businessId) as { status?: string } | undefined;
+    return row?.status ?? null;
   }
 
   /** Revokes the session a request presented (a signed cookie value or a bare bearer token). */
@@ -1279,6 +1332,25 @@ export class DirectoryService {
    */
   rateLimit(key: string, limit: number, windowMs: number): boolean {
     return durableRateLimit(this.sqlite, key, limit, windowMs).allowed;
+  }
+
+  /**
+   * Takes one use of `key`'s install-wide `limit` now, before the work it guards (a sign-in's
+   * password check), so requests sent together can't all pass before the first is counted.
+   * `firstRefused` is true for the one use that went over the limit (record a lockout once).
+   */
+  rateLimitTake(
+    key: string,
+    limit: number,
+    windowMs: number,
+  ): { allowed: boolean; retryAfterMs: number; firstRefused: boolean } {
+    const result = durableRateLimit(this.sqlite, key, limit, windowMs);
+    return { ...result, firstRefused: result.count === limit + 1 };
+  }
+
+  /** Gives back one use taken with rateLimitTake (the guarded work went through). */
+  rateLimitRelease(key: string): void {
+    releaseDurableRateLimit(this.sqlite, key);
   }
 
   /** Whether `key` has used up its install-wide `limit` (counts nothing), and for how long. */
@@ -2049,6 +2121,10 @@ export class DirectoryService {
       },
       request,
     );
+    // A two-factor sign-in finished: a join its password step was waiting on happens now.
+    for (const event of events)
+      if (event.type === "auth.login" && typeof event.payload.userSourceId === "string")
+        this.completePendingJoins(event.payload.userSourceId);
     return { response, events };
   }
 
@@ -3014,6 +3090,9 @@ export const DIRECTORY_METHODS = [
   "acceptInvitation",
   "isEmailVerified",
   "rateLimit",
+  "rateLimitTake",
+  "rateLimitRelease",
+  "membershipStatus",
   "rateLimitReached",
   "resetRateLimit",
   "startEmailVerification",
@@ -3116,6 +3195,9 @@ function retryAfterOf(response: Response): number {
   const seconds = Number(response.headers.get("x-retry-after"));
   return Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds) : 60;
 }
+
+/** How long a password sign-in waits for its two-factor code before its join is forgotten. */
+const PENDING_JOIN_MS = 15 * 60 * 1000;
 
 /** The saved allowed email domains (comma-separated) as a list. */
 function allowedDomainsOf(stored: string | null | undefined): string[] {

@@ -18,7 +18,7 @@ import { createSqliteFileStorage } from "./storage/sqlite-file-storage";
 import { startFetch } from "./start-test-harness";
 import type { StartBackend, TestWorld } from "./start-test-harness";
 import { createTestDirectory } from "./directory/test-directory";
-import { identityProfile, PRIMARY_DO_NAME } from "./directory/identity";
+import { identityProfile, PRIMARY_DO_NAME, recordMemberAuthEvent } from "./directory/identity";
 import type { TestDirectory } from "./directory/test-directory";
 import { SESSION_COOKIE_NAME } from "./services/auth-store";
 
@@ -132,6 +132,10 @@ export function createTestApp(
     businessDoName: doName,
     stopPushIn: async (name, userSourceId, endpoint) =>
       stopPush(world.backends.get(name)!.services.db, userSourceId, endpoint),
+    recordAuthEventIn: async (name, event) => {
+      const other = world.backends.get(name);
+      if (other) recordMemberAuthEvent(other.services, event);
+    },
   };
   configureEmailRuntime({ runtime: env.runtime, env: env.vars });
   // Process-wide, like the Durable Object's startup: an app without the key really has no encryption.

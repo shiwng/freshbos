@@ -424,7 +424,7 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
   },
   {
     id: 12,
-    name: "SSO provisioning: allowed email domains, and members deleted from a business",
+    name: "SSO provisioning limits, and joining a business only after the two-factor code",
     sql: [
       `ALTER TABLE oidc_config ADD COLUMN allowed_domains TEXT NOT NULL DEFAULT ''`,
       // A member deleted from a business isn't provisioned there again by SSO: by their provider
@@ -438,6 +438,15 @@ export const DIRECTORY_MIGRATIONS: DirectoryMigration[] = [
       )`,
       `CREATE INDEX IF NOT EXISTS oidc_removed_identity_idx ON oidc_removed (business_id, issuer, subject)`,
       `CREATE INDEX IF NOT EXISTS oidc_removed_email_idx ON oidc_removed (business_id, email)`,
+      // A password sign-in that still needs its two-factor code joins the business it was invited
+      // to only once the code is right.
+      `CREATE TABLE IF NOT EXISTS pending_joins (
+        user_id TEXT NOT NULL,
+        business_id TEXT NOT NULL,
+        role_label TEXT,
+        expires_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, business_id)
+      )`,
     ],
   },
 ];

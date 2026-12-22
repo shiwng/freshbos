@@ -67,7 +67,7 @@ import type { AppServices } from "../app-context";
 import { freshbooksHosts } from "../freshbooks/client";
 import { pendingAlarmAt, runImportStep } from "../freshbooks/import-job";
 import { directoryStub } from "../directory/directory-do";
-import { forwardAuthRequest, PRIMARY_DO_NAME } from "../directory/identity";
+import { forwardAuthRequest, PRIMARY_DO_NAME, recordMemberAuthEvent } from "../directory/identity";
 import type { DirectoryClient } from "../directory/service";
 import {
   enterRecovery,
@@ -267,6 +267,10 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       stopPushIn: async (doName, userSourceId, endpoint) => {
         const businesses = exports.FreshbosDatabaseDO;
         await businesses.get(businesses.idFromName(doName)).stopPush(userSourceId, endpoint);
+      },
+      recordAuthEventIn: async (doName, event) => {
+        const businesses = exports.FreshbosDatabaseDO;
+        await businesses.get(businesses.idFromName(doName)).recordAuthEvent(event);
       },
     });
 
@@ -839,6 +843,19 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
   async stopPush(userSourceId: string, endpoint: string | null): Promise<void> {
     if (await this.inRecovery()) return;
     stopPush(this.db, userSourceId, endpoint);
+  }
+
+  /**
+   * Workers RPC from another business's object: a sign-in event (two-factor, app consent) of
+   * someone the request there named this business for. Recorded only if they're on this team.
+   */
+  async recordAuthEvent(event: {
+    type: string;
+    source: string;
+    payload: Record<string, unknown>;
+  }): Promise<void> {
+    if (this.recovery) return;
+    recordMemberAuthEvent(this.services, event);
   }
 
   /** Workers RPC for /api/recovery (src/routes/api/recovery.ts): GET with no input, POST with input. */

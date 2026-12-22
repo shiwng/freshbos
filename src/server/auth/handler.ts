@@ -397,6 +397,15 @@ async function runAudited(
     }
     const password = typeof body.password === "string" ? body.password : "";
     if (!password || !verifyPassword(services.sqlite, userId, password)) {
+      // A wrong password counts like a wrong code (and is logged), so a stolen session can't
+      // use this check to guess the password without limit.
+      durableRateLimit(
+        services.sqlite,
+        twoFactorFailureKey(userId),
+        TWO_FACTOR_MAX_FAILURES,
+        TWO_FACTOR_FAILURE_WINDOW_MS,
+      );
+      services.recordEvent("auth.password_check_failed", "auth-api", { userSourceId: userId });
       return jsonError(400, {
         code: "INVALID_PASSWORD",
         error: "Invalid password",

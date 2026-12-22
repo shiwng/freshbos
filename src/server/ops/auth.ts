@@ -19,9 +19,8 @@ import {
 import type { TeamMemberRecord } from "../services/auth-service";
 import {
   durableRateLimit,
-  durableRateLimitReached,
   markHasPassword,
-  resetDurableRateLimit,
+  releaseDurableRateLimit,
   retryAfterText,
 } from "../services/auth-store";
 import { EmailNotConfiguredError, isEmailConfigured, sendEmail } from "../services/email-service";
@@ -125,51 +124,47 @@ export const login = defineOp({
 
     // Kept in the database, so a restart of the Durable Object doesn't hand out fresh tries. Only
     // failed sign-ins count (#833): an office behind one IP signing in each morning, or a script,
-    // never locks anyone out. 30 failures per IP and 10 per account in 15 minutes. An email is
-    // one login across the install, so its count is kept in the directory: trying it through
-    // several businesses doesn't give more tries. A username belongs to this business.
+    // never locks anyone out. 30 failures per IP and 10 per account in 15 minutes. The account is
+    // the login being tried, whatever it's named by (an email, or a username any business can give
+    // it), and its count is kept in the directory: trying it through several businesses or names
+    // doesn't give more tries. A try is counted before the password is checked, so requests sent
+    // together can't all get past the limit, and given back when the password was right.
+    const identity = ctx.services.identity;
     const ipKey = `login-ip:${rateLimitIp(ctx.request.clientIp)}`;
-    const accountKey = `login-id:${identifier.toLowerCase()}`;
-    const installWide = identifier.includes("@");
-    const accountLimit = {
-      reached: () =>
-        installWide
-          ? ctx.services.identity.rateLimitReached(accountKey, LOGIN_FAILURES_PER_ACCOUNT)
-          : durableRateLimitReached(sqlite, accountKey, LOGIN_FAILURES_PER_ACCOUNT),
-      count: async () => {
-        if (installWide)
-          await ctx.services.identity.rateLimit(
-            accountKey,
-            LOGIN_FAILURES_PER_ACCOUNT,
-            FIFTEEN_MIN,
-          );
-        else durableRateLimit(sqlite, accountKey, LOGIN_FAILURES_PER_ACCOUNT, FIFTEEN_MIN);
-      },
-      reset: async () => {
-        if (installWide) await ctx.services.identity.resetRateLimit(accountKey);
-        else resetDurableRateLimit(sqlite, accountKey);
-      },
+    const byIp = durableRateLimit(sqlite, ipKey, LOGIN_FAILURES_PER_IP, FIFTEEN_MIN);
+    if (!byIp.allowed)
+      throw new OpError(429, `Too many sign-in attempts. ${retryAfterText(byIp.retryAfterMs)}`, {
+        retryAfterSeconds: Math.ceil(byIp.retryAfterMs / 1000),
+      });
+    let member = findLoginMember(db, identifier);
+    const loginId =
+      member?.userSourceId ??
+      (identifier.includes("@")
+        ? ((await identity.findUserByEmail(identifier))?.userId ?? null)
+        : null);
+    const accountKey = loginId ? `login-user:${loginId}` : `login-id:${identifier.toLowerCase()}`;
+    const byAccount = await identity.rateLimitTake(
+      accountKey,
+      LOGIN_FAILURES_PER_ACCOUNT,
+      FIFTEEN_MIN,
+    );
+    /** The password was right: neither count keeps this try, and the account starts again. */
+    const succeeded = async () => {
+      releaseDurableRateLimit(sqlite, ipKey);
+      await identity.resetRateLimit(accountKey);
     };
-    const byIp = durableRateLimitReached(sqlite, ipKey, LOGIN_FAILURES_PER_IP);
-    const byAccount = byIp.allowed ? await accountLimit.reached() : byIp;
-    /** A wrong email or password: counts against the IP and the account. */
-    const failed = async () => {
-      durableRateLimit(sqlite, ipKey, LOGIN_FAILURES_PER_IP, FIFTEEN_MIN);
-      await accountLimit.count();
-      return new OpError(401, GENERIC_LOGIN_ERROR);
-    };
-    if (!byIp.allowed || !byAccount.allowed) {
-      const lockedAccount = byIp.allowed ? findLoginMember(db, identifier) : null;
-      if (lockedAccount)
+    /** A wrong email or password: the try stays counted against the IP and the account. */
+    const failed = async () => new OpError(401, GENERIC_LOGIN_ERROR);
+    if (!byAccount.allowed) {
+      // Once per window, not once per refused try, so a stream of them can't flood the audit log.
+      if (byAccount.firstRefused && member)
         ctx.services.recordEvent("auth.login.locked", "auth-api", {
-          userSourceId: lockedAccount.userSourceId,
+          userSourceId: member.userSourceId,
         });
       throw new OpError(
         429,
-        `Too many sign-in attempts. ${retryAfterText(Math.max(byIp.retryAfterMs, byAccount.retryAfterMs))}`,
-        {
-          retryAfterSeconds: Math.ceil(Math.max(byIp.retryAfterMs, byAccount.retryAfterMs) / 1000),
-        },
+        `Too many sign-in attempts. ${retryAfterText(byAccount.retryAfterMs)}`,
+        { retryAfterSeconds: Math.ceil(byAccount.retryAfterMs / 1000) },
       );
     }
 
@@ -177,14 +172,13 @@ export const login = defineOp({
     // the exact same path without hashing.
     if (password.length > MAX_PASSWORD_LENGTH) throw await failed();
 
-    const identity = ctx.services.identity;
     /** Signed in, for a business other than this one: the browser opens that one. */
     const openElsewhere = async (elsewhere: {
       cookies: string[];
       businessId: string | null;
       twoFactorRequired: boolean;
     }) => {
-      await accountLimit.reset();
+      await succeeded();
       for (const cookie of elsewhere.cookies) ctx.appendHeader("Set-Cookie", cookie);
       ctx.appendHeader(
         "Set-Cookie",
@@ -198,13 +192,23 @@ export const login = defineOp({
         switchBusiness: elsewhere.businessId!,
       };
     };
-    let member = findLoginMember(db, identifier);
-    if (member && identifier.includes("@")) {
+    if (member && identifier.includes("@") && member.status !== "Invited") {
       // A sign-in email changed (and confirmed) since this business last saw them: take it first,
-      // so the old address stops working here too.
-      const profile = await identity.profileOf(member.userSourceId);
-      if (profile && applyPersonalProfile(ctx, member, profile))
-        member = findLoginMember(db, identifier);
+      // so the old address stops working here too. Only the email, and only for a member here:
+      // nothing else of the person's own profile is copied before their password is checked.
+      const loginEmail = await identity.loginEmailOf(member.userSourceId);
+      if (
+        loginEmail &&
+        loginEmail.toLowerCase() !== member.email.toLowerCase() &&
+        (await identity.membershipStatus(member.userSourceId)) === "active"
+      ) {
+        try {
+          updateTeamMemberRecord(db, member.userSourceId, { email: loginEmail.toLowerCase() });
+          member = findLoginMember(db, identifier);
+        } catch (err) {
+          if (!(err instanceof TeamMemberError)) throw err;
+        }
+      }
     }
     if (!member) {
       // Someone of another business on this install (#290): one login, so sign them in and open the
@@ -232,6 +236,7 @@ export const login = defineOp({
     if (INACTIVE_STATUSES.has(member.status) || unconfirmedInvite) {
       if (!passwordChecked && !(await identity.verifyPassword(member.userSourceId, password)))
         throw await failed();
+      await succeeded();
       // Left (or removed from) this business but still in another (#748): open that one.
       const loginEmail = await identity.loginEmailOf(member.userSourceId);
       const elsewhere = loginEmail
@@ -257,8 +262,10 @@ export const login = defineOp({
     if (result.retryAfterSeconds) throw tooManySignIns(result.retryAfterSeconds);
     if (!result.ok) throw await failed();
     for (const cookie of result.cookies) ctx.appendHeader("Set-Cookie", cookie);
-    await accountLimit.reset();
-    if (member.status === "Invited") {
+    await succeeded();
+    // With two-factor on, the password alone doesn't accept an invitation: the person joins, and
+    // their profile is brought here, once the code is right too (completeInviteAfterTwoFactor).
+    if (member.status === "Invited" && !result.twoFactorRequired) {
       activateInvitedMember(db, member.userSourceId);
       markHasPassword(sqlite, member.userSourceId);
       // Until now the member kept the name typed in the invite; once accepted, take their own (#753).
@@ -364,6 +371,10 @@ export const syncProfile = defineOp({
     if (!who) throw new OpError(401, "unauthorized");
     const member = getTeamMemberByUserId(ctx.db, who.userId);
     if (!member || member.status === "Invited") return { ok: true as const, changed: false };
+    // The directory says whether they ever joined, not this business's copy of the status, which
+    // anyone who can edit the team can set to Active on an invitation.
+    const joined = await ctx.services.identity.membershipStatus(who.userId);
+    if (joined !== "active" && joined !== "inactive") return { ok: true as const, changed: false };
     const profile = await ctx.services.identity.profileOf(who.userId);
     const changed = profile ? applyPersonalProfile(ctx, member, profile) : false;
     return { ok: true as const, changed };
@@ -965,9 +976,10 @@ async function startEmailChange(ctx: OpContext, me: TeamMemberRecord, newEmail: 
     newEmail,
     route.sentBy,
   );
-  if (!started)
-    throw new OpError(400, "That email is already used by another account on this site.");
   if (!base) throw new OpError(503, "APP_URL is not set, so no confirmation link can be emailed.");
+  // The address is already someone's sign-in: nothing changes and no link is sent, but the answer
+  // is the same as for a free address, so this can't tell whether an address has a login.
+  if (!started) return newEmail;
   await sendAccountEmail(ctx, route, {
     entityType: "auth_email_change",
     entitySourceId: me.userSourceId,
@@ -1063,9 +1075,6 @@ export const updateProfile = defineOp({
           "This install can't send email yet, so a new sign-in email can't be confirmed. Ask the owner to set up email.",
           { code: "email_not_configured" },
         );
-      const holder = await ctx.services.identity.findUserByEmail(newEmail);
-      if (holder && holder.userId !== auth.userSourceId)
-        throw new OpError(400, "That email is already used by another account on this site.");
     }
     let updated: TeamMemberRecord;
     try {

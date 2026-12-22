@@ -6,7 +6,7 @@
  */
 import { z } from "zod";
 import { rateLimitIp } from "../client-ip";
-import { rateLimit } from "../services/auth-store";
+import { durableRateLimit, releaseDurableRateLimit } from "../services/auth-store";
 import { requestInfo } from "./auth";
 import { OpError } from "./types";
 import type { OpContext } from "./types";
@@ -38,6 +38,32 @@ export function requireOwnerSession(ctx: OpContext, what: string, feature: strin
   return session;
 }
 
+const FRESH_AUTH_TRIES_PER_USER = 10;
+const FRESH_AUTH_TRIES_PER_IP = 20;
+
+/**
+ * Takes one try of the fresh-auth budget before the password is checked: 10 per person across the
+ * install (the password is theirs everywhere) and 20 per address, in 15 minutes, kept in the
+ * database, so neither a restart of the business's object nor requests sent together hand out
+ * fresh tries. Returns what gives the try back once the check passed: only failures count.
+ */
+async function takeFreshAuthTry(
+  ctx: OpContext,
+  userSourceId: string,
+): Promise<() => Promise<void>> {
+  const identity = ctx.services.identity;
+  const ipKey = `fresh-auth-ip:${rateLimitIp(ctx.request.clientIp)}`;
+  const userKey = `fresh-auth:${userSourceId}`;
+  const byIp = durableRateLimit(ctx.sqlite, ipKey, FRESH_AUTH_TRIES_PER_IP, FIFTEEN_MIN);
+  if (!byIp.allowed) throw new OpError(429, "Too many attempts. Try again in a few minutes.");
+  const byUser = await identity.rateLimitTake(userKey, FRESH_AUTH_TRIES_PER_USER, FIFTEEN_MIN);
+  if (!byUser.allowed) throw new OpError(429, "Too many attempts. Try again in a few minutes.");
+  return async () => {
+    releaseDurableRateLimit(ctx.sqlite, ipKey);
+    await identity.rateLimitRelease(userKey);
+  };
+}
+
 export const FreshAuthInput = z.object({
   password: z.string().max(1024).default(""),
   /** The two-factor code (authenticator app) or a backup code, when two-factor is on. */
@@ -62,11 +88,7 @@ export async function requireFreshOwnerAuth(
 ): Promise<{ userSourceId: string }> {
   const session = requireOwnerSession(ctx, opts.what, opts.feature);
   const identity = ctx.services.identity;
-  if (
-    !rateLimit(ctx.sqlite, `backup-auth:${session.userSourceId}`, 10, FIFTEEN_MIN) ||
-    !rateLimit(ctx.sqlite, `backup-auth-ip:${rateLimitIp(ctx.request.clientIp)}`, 20, FIFTEEN_MIN)
-  )
-    throw new OpError(429, "Too many attempts. Try again in a few minutes.");
+  const passed = await takeFreshAuthTry(ctx, session.userSourceId);
   if (
     !input.password ||
     !(await identity.hasCredential(session.userSourceId)) ||
@@ -91,6 +113,7 @@ export async function requireFreshOwnerAuth(
         twoFactorRequired: true,
       });
   }
+  await passed();
   return { userSourceId: session.userSourceId };
 }
 
@@ -114,11 +137,7 @@ export async function requireFreshUserAuth(
   if (session.apiTokenId || session.oauthGrantId)
     throw new OpError(403, `${opts.feature} need a signed-in browser session, not an API token`);
   const identity = ctx.services.identity;
-  if (
-    !rateLimit(ctx.sqlite, `backup-auth:${session.userSourceId}`, 10, FIFTEEN_MIN) ||
-    !rateLimit(ctx.sqlite, `backup-auth-ip:${rateLimitIp(ctx.request.clientIp)}`, 20, FIFTEEN_MIN)
-  )
-    throw new OpError(429, "Too many attempts. Try again in a few minutes.");
+  const passed = await takeFreshAuthTry(ctx, session.userSourceId);
   const hasPassword = await identity.hasCredential(session.userSourceId);
   if (hasPassword) {
     if (!input.password || !(await identity.verifyPassword(session.userSourceId, input.password))) {
@@ -149,5 +168,6 @@ export async function requireFreshUserAuth(
         twoFactorRequired: true,
       });
   }
+  await passed();
   return { userSourceId: session.userSourceId };
 }

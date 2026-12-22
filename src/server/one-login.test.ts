@@ -695,14 +695,16 @@ describe("one profile across businesses (#729)", { timeout: 60_000 }, () => {
     expect(
       (await acme.request("PUT", "/api/auth/profile", { email: "janet@example.com" })).status,
     ).toBe(400);
-    expect(
-      (
-        await acme.request("PUT", "/api/auth/profile", {
-          email: GLOBEX_OWNER.email,
-          currentPassword: TEST_OWNER.password,
-        })
-      ).status,
-    ).toBe(400);
+    // Someone else's sign-in email: answered like any other (so it can't tell an address has a
+    // login), but nothing changes and no link goes to it.
+    const taken = await acme.request("PUT", "/api/auth/profile", {
+      email: GLOBEX_OWNER.email,
+      currentPassword: TEST_OWNER.password,
+    });
+    expect(taken.status).toBe(200);
+    expect(taken.json.user.email).toBe(TEST_OWNER.email);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent.some((m) => m.to.includes(GLOBEX_OWNER.email))).toBe(false);
     const asked = await acme.request("PUT", "/api/auth/profile", {
       email: "janet@example.com",
       currentPassword: TEST_OWNER.password,

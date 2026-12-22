@@ -1062,8 +1062,11 @@ export function resetRateLimit(scope: object, key: string): void {
 // Durable rate limiting (SQLite): sign-in, two-factor, password reset and setup counters
 // ---------------------------------------------------------------------------
 
-/** What a durable limit check found: allowed or not, and when the window ends. */
-export type RateLimitResult = { allowed: boolean; retryAfterMs: number };
+/**
+ * What a durable limit check found: allowed or not, and when the window ends. `count` is the uses
+ * in the window, this one included (durableRateLimit only).
+ */
+export type RateLimitResult = { allowed: boolean; retryAfterMs: number; count?: number };
 
 const rateKeyHash = (key: string) => sha256Hex(`rate:${key}`);
 
@@ -1093,11 +1096,25 @@ export function durableRateLimit(
         "INSERT INTO auth_rate_limits (key_hash, count, reset_at) VALUES (?, ?, ?) ON CONFLICT(key_hash) DO UPDATE SET count = excluded.count, reset_at = excluded.reset_at",
       )
       .run(hash, weight, now + windowMs);
-    return { allowed: weight <= limit, retryAfterMs: weight <= limit ? 0 : windowMs };
+    return {
+      allowed: weight <= limit,
+      retryAfterMs: weight <= limit ? 0 : windowMs,
+      count: weight,
+    };
   }
   const count = Number(row.count) + weight;
   sqlite.prepare("UPDATE auth_rate_limits SET count = ? WHERE key_hash = ?").run(count, hash);
-  return { allowed: count <= limit, retryAfterMs: Number(row.reset_at) - now };
+  return { allowed: count <= limit, retryAfterMs: Number(row.reset_at) - now, count };
+}
+
+/**
+ * Gives back one use counted by durableRateLimit (taken before the work it guards, which then
+ * turned out not to count: a sign-in whose password was right).
+ */
+export function releaseDurableRateLimit(sqlite: SqlLike, key: string, weight = 1): void {
+  sqlite
+    .prepare("UPDATE auth_rate_limits SET count = MAX(0, count - ?) WHERE key_hash = ?")
+    .run(weight, rateKeyHash(key));
 }
 
 /** True when `key` has used up its `limit` in the current window (counts nothing). */

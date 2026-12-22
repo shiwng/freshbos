@@ -107,6 +107,14 @@ export type AppDeps = {
   businessDoName?: string;
   /** stopPush (./notifications/push.ts) in another business, by its Durable Object's name. */
   stopPushIn?: (doName: string, userSourceId: string, endpoint: string | null) => Promise<void>;
+  /**
+   * Records a sign-in event in another business, by its Durable Object's name, when the person is
+   * on its team (recordMemberAuthEvent in src/server/directory/identity.ts).
+   */
+  recordAuthEventIn?: (
+    doName: string,
+    event: { type: string; source: string; payload: Record<string, unknown> },
+  ) => Promise<void>;
 };
 
 export type AppServices = AppDeps & {
