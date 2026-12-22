@@ -673,10 +673,14 @@ export const publicPdf = defineOp({
   input: TokenInput,
   run: async (ctx, { token }): Promise<BinaryResult> => {
     publicRateLimit(ctx, "pdf", 30);
-    const { row } = await run(() => signerForToken(deps(ctx), token));
+    const { row, signer } = await run(() => signerForToken(deps(ctx), token));
     const signed = row.status === "completed";
+    // Before completion, one signer's link doesn't show the others' emails, signatures or the
+    // audit trail (as the signing page doesn't).
     const bytes = await run(() =>
-      signed ? signedPdf(deps(ctx), row) : renderAgreementPdf(deps(ctx), row),
+      signed
+        ? signedPdf(deps(ctx), row)
+        : renderAgreementPdf(deps(ctx), row, { forSigner: signer.sourceId }),
     );
     return { bytes, filename: pdfFilename(row, signed), mediaType: "application/pdf" };
   },

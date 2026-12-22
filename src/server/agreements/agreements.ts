@@ -1841,11 +1841,19 @@ function storedSignature(v: unknown): StoredSignature | null {
 }
 
 /** The agreement as a PDF (signed or not yet): text, signatures so far, audit trail. */
+/**
+ * The agreement as a PDF: its text, each signature and the audit trail. `forSigner` is the PDF one
+ * signer downloads from their link before the agreement is completed: like the signing page, it
+ * shows the other signers' names and when they signed, not their emails or signatures, and no audit
+ * trail (emails, IP addresses, browsers). The completed PDF goes to every signer whole.
+ */
 export async function renderAgreementPdf(
   deps: Pick<AgreementDeps, "db" | "storage">,
   row: AgreementRow,
+  opts: { forSigner?: string } = {},
 ) {
   const { db } = deps;
+  const redact = opts.forSigner !== undefined;
   const signers = loadSigners(db, row.sourceId);
   const client = row.clientSourceId
     ? db.select().from(clients).where(eq(clients.sourceId, row.clientSourceId)).get()
@@ -1865,19 +1873,23 @@ export async function renderAgreementPdf(
     clientName: clientName(client) || null,
     effectiveDate: row.effectiveDate,
     signers: await Promise.all(
-      signers.map((s) => pdfSignature(s, storedSignature(s.signatureJson))),
+      signers.map((s) =>
+        redact && s.sourceId !== opts.forSigner
+          ? pdfSignature({ name: s.name, email: null, signedAt: s.signedAt }, null)
+          : pdfSignature(s, storedSignature(s.signatureJson)),
+      ),
     ),
     countersign: cs
       ? await pdfSignature(
           {
             name: String(cs.name ?? ""),
-            email: typeof cs.email === "string" ? cs.email : null,
+            email: !redact && typeof cs.email === "string" ? cs.email : null,
             signedAt: String(cs.signedAt ?? ""),
           },
-          storedSignature(cs.signature),
+          redact ? null : storedSignature(cs.signature),
         )
       : null,
-    events: auditTrail(db, row),
+    events: redact ? [] : auditTrail(db, row),
     images: await loadAgreementPdfImages(db, deps.storage, rendered.html, row.sourceId),
   };
   const logo = await loadDocumentLogo(db, deps.storage).catch(() => null);
