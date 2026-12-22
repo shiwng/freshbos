@@ -280,7 +280,7 @@ describe("a business can't take over someone's login", { timeout: 60_000 }, () =
     await inviteJane(globex);
     const directory = acme.world.directory;
     const exported = directory.service.exportMembers(globexId);
-    expect(exported.auth_user!.map((r) => r.id)).toContain(janeId);
+    expect(exported.auth_user!.map((r) => r.id)).not.toContain(janeId);
     expect(exported.auth_account!.map((r) => r.user_id)).not.toContain(janeId);
     // A backup that lists her as a member (an old or edited file) leaves the invitation pending.
     const members = (

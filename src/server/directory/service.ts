@@ -434,6 +434,13 @@ export class DirectoryService {
     return result;
   }
 
+  private membershipOf(businessId: string, userId: string): string | null {
+    const row = this.sqlite
+      .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
+      .get(userId, businessId) as { status?: string } | undefined;
+    return row?.status ?? null;
+  }
+
   private isMember(businessId: string, userId: string): boolean {
     const row = this.sqlite
       .prepare("SELECT status FROM business_memberships WHERE user_id = ? AND business_id = ?")
@@ -998,6 +1005,16 @@ export class DirectoryService {
     /** Better Auth's sign-in limiter refused the try (#754): seconds until it may be tried again. */
     retryAfterSeconds?: number;
   }> {
+    // A login that belongs to other businesses and was never invited here (no membership of any
+    // status) isn't this business's member, whatever id its team list shows: only an invitation
+    // (inviteMember, or an invite link) joins it.
+    if (
+      !this.membershipOf(businessId, userId) &&
+      this.otherMembershipCount(businessId, userId) > 0
+    ) {
+      verifyPassword(this.sqlite, "__none__", password);
+      return { ok: false, twoFactorRequired: false, cookies: [] };
+    }
     // The membership is made only once the password is right: a wrong one never joins (invitations).
     const email = this.ensureLogin(businessId, userId, profile);
     if (!hasCredential(this.sqlite, userId)) {
@@ -2043,17 +2060,23 @@ export class DirectoryService {
   // Backups: a business's backup file carries its members' sign-in data
   // -------------------------------------------------------------------------
 
-  /** The members' users, passwords, two-factor secrets and the business's access tokens. */
+  /**
+   * The members' users, passwords, two-factor secrets and the business's access tokens. Someone only
+   * invited hasn't joined: nothing of their login goes in the backup. A login that also opens
+   * another business (a membership there of any status) keeps its password and two-factor out of
+   * it: a restore never takes them back for such a login, and the business has no claim to them.
+   */
   exportMembers(businessId: string): IdentityRows {
     const ids = this.memberIds(businessId);
     const pick = (sql: string, ...params: unknown[]) =>
       this.sqlite.prepare(sql).all(...(params as never[])) as Array<Record<string, unknown>>;
     const rows: IdentityRows = { auth_user: [], auth_account: [], auth_two_factor: [] };
     const active = new Set(this.memberIds(businessId, "active"));
+    const inactive = new Set(this.memberIds(businessId, "inactive"));
     for (const id of ids) {
+      if (!active.has(id) && !inactive.has(id)) continue;
       rows.auth_user!.push(...pick("SELECT * FROM auth_user WHERE id = ?", id));
-      // Someone only invited hasn't joined: their password and two-factor stay out of the backup.
-      if (!active.has(id)) continue;
+      if (!active.has(id) || this.otherMembershipCount(businessId, id) > 0) continue;
       rows.auth_account!.push(...pick("SELECT * FROM auth_account WHERE user_id = ?", id));
       rows.auth_two_factor!.push(...pick("SELECT * FROM auth_two_factor WHERE user_id = ?", id));
     }
@@ -2062,6 +2085,34 @@ export class DirectoryService {
       businessId,
     ).map(({ business_id: _b, ...row }) => row);
     return rows;
+  }
+
+  /** Ids that a business other than `businessId` has an open invite link for. */
+  private idsInvitedElsewhere(businessId: string): Set<string> {
+    const ownPrefix = `invite-token:${businessId}:`;
+    const keys = this.sqlite
+      .prepare("SELECT key FROM app_meta WHERE key LIKE 'invite-token:%'")
+      .all() as Array<{ key: string }>;
+    const ids = new Set<string>();
+    for (const { key } of keys) {
+      if (key.startsWith(ownPrefix)) continue;
+      const userId = key.slice(key.lastIndexOf(":") + 1);
+      if (userId) ids.add(userId);
+    }
+    return ids;
+  }
+
+  /** Memberships of `userId` in businesses other than `businessId`, of any status. */
+  private otherMembershipCount(businessId: string, userId: string): number {
+    return Number(
+      (
+        this.sqlite
+          .prepare(
+            "SELECT COUNT(*) AS n FROM business_memberships WHERE user_id = ? AND business_id != ?",
+          )
+          .get(userId, businessId) as { n: number }
+      ).n,
+    );
   }
 
   private memberIds(businessId: string, status: "active" | "inactive" | null = null): string[] {
@@ -2105,21 +2156,17 @@ export class DirectoryService {
       if (keep.has(id)) continue;
       this.removeMember(businessId, id);
     }
-    const shared = (id: string) =>
-      Number(
-        (
-          this.sqlite
-            .prepare(
-              "SELECT COUNT(*) AS n FROM business_memberships WHERE user_id = ? AND business_id != ?",
-            )
-            .get(id, businessId) as { n: number }
-        ).n,
-      ) > 0;
+    const shared = (id: string) => this.otherMembershipCount(businessId, id) > 0;
     // Backups leave out inactive members' passwords and two-factor rows, so someone reactivated after
     // the backup keeps their sign-in data as it is (cutAccess still ends access). On a new install
     // there's nothing to keep: they get what the backup has.
     const reactivated = (id: string) => inactive.has(id) && activeHere.has(id);
-    const own = memberIds.filter((id) => !shared(id) && !notJoined.has(id) && !reactivated(id));
+    // An id another business has an open invite link for is that business's person, not this
+    // backup's: the restore makes no login for it and leaves their link alone.
+    const invitedElsewhere = this.idsInvitedElsewhere(businessId);
+    const own = memberIds.filter(
+      (id) => !shared(id) && !notJoined.has(id) && !reactivated(id) && !invitedElsewhere.has(id),
+    );
     for (const id of own) {
       this.sqlite.prepare("DELETE FROM auth_session WHERE user_id = ?").run(id);
       for (const table of ["oauth_access_token", "oauth_refresh_token", "oauth_consent"])

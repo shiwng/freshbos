@@ -263,12 +263,11 @@ export async function mirrorIdentity(deps: Deps & { businessId: string }): Promi
       ),
     );
   sqlite.transaction(() => {
-    const userIds = (rows.auth_user ?? []).map((u) => String(u.id));
-    for (const id of userIds) {
-      sqlite.prepare("DELETE FROM auth_two_factor WHERE user_id = ?").run(id);
-      sqlite.prepare("DELETE FROM auth_account WHERE user_id = ?").run(id);
-      sqlite.prepare("DELETE FROM auth_api_tokens WHERE user_source_id = ?").run(id);
-    }
+    // Only what the directory exports now: passwords, two-factor secrets and tokens of people who
+    // left the team, or whose login also opens another business, don't stay behind for the next
+    // backup file.
+    for (const table of ["auth_two_factor", "auth_account", "auth_api_tokens"])
+      if (tableExists(sqlite, table)) sqlite.prepare(`DELETE FROM "${table}"`).run();
     for (const table of [
       "auth_user",
       "auth_account",
