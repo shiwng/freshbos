@@ -1135,6 +1135,15 @@ export const adminSetPassword = defineOp({
   run: async (ctx, input) => {
     const member = findLoginMember(ctx.db, input.identifier);
     if (!member) throw new OpError(404, `No user found for "${input.identifier}".`);
+    // The business's copy pairs this id with an address; the login the id names must sign in with
+    // that same address, or the operator would set someone else's password (a restored team list
+    // can pair any id with any address).
+    const loginEmail = await ctx.services.identity.loginEmailOf(member.userSourceId);
+    if (loginEmail && loginEmail.toLowerCase() !== member.email.toLowerCase())
+      throw new OpError(
+        409,
+        `"${input.identifier}" is ${member.email} in this business, but that login signs in as ${loginEmail}. Nothing was changed.`,
+      );
     const policy = validatePasswordPolicy(input.password);
     if (!policy.ok) throw new OpError(400, policy.error);
     const hadPassword = await ctx.services.identity.hasCredential(member.userSourceId);
@@ -1154,7 +1163,7 @@ export const adminSetPassword = defineOp({
     });
     return {
       ok: true as const,
-      email: member.email,
+      email: (await ctx.services.identity.loginEmailOf(member.userSourceId)) ?? member.email,
       status: getTeamMemberByUserId(ctx.db, member.userSourceId)?.status ?? member.status,
     };
   },

@@ -238,3 +238,47 @@ describe("a business's backup file", { timeout: 60_000 }, () => {
     expect(stored()).toBeUndefined();
   });
 });
+
+describe("the operator's password reset", { timeout: 60_000 }, () => {
+  it("refuses when the business pairs the address with another person's login", async () => {
+    const TOKEN = "a-very-long-admin-seed-token";
+    const acme = createTestApp();
+    apps.push(acme);
+    await setUp(acme, TEST_OWNER, "Acme Inc.");
+    const { businessId, doName } = acme.world.directory.service.createBusiness("Globex Ltd.");
+    const globex = createTestApp({}, { world: acme.world, doName, businessId, adminToken: TOKEN });
+    apps.push(globex);
+    await setUp(globex, SAM, "Globex Ltd.");
+    const directory = acme.world.directory;
+    const janeId = directory.service.findUserByEmail(TEST_OWNER.email)!.userId;
+    // A restored team list in Globex pairs Jane's id (Acme's owner) with another address.
+    createTeamMemberRecord(
+      globex.db,
+      { firstName: "Lee", email: "lee@example.com", role: "employee" },
+      { status: "Invited", userSourceId: janeId },
+    );
+    const res = await globex.request(
+      "POST",
+      "/api/admin/set-password",
+      { identifier: "lee@example.com", password: "Operator-set-password-1" },
+      { Authorization: `Bearer ${TOKEN}` },
+    );
+    expect(res.status).toBe(409);
+    expect(res.json.error).toContain(TEST_OWNER.email);
+    // Jane's password is unchanged.
+    expect(directory.service.verifyPassword(janeId, TEST_OWNER.password)).toBe(true);
+    expect(directory.service.verifyPassword(janeId, "Operator-set-password-1")).toBe(false);
+
+    // The address that is the login's own works, and the answer names it.
+    const samId = directory.service.findUserByEmail(SAM.email)!.userId;
+    const ok = await globex.request(
+      "POST",
+      "/api/admin/set-password",
+      { identifier: SAM.email, password: "Operator-set-password-2" },
+      { Authorization: `Bearer ${TOKEN}` },
+    );
+    expect(ok.status, JSON.stringify(ok.json)).toBe(200);
+    expect(ok.json.email).toBe(SAM.email);
+    expect(directory.service.verifyPassword(samId, "Operator-set-password-2")).toBe(true);
+  });
+});
