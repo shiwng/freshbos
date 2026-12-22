@@ -14,12 +14,14 @@ import type { RecoveryInput, RecoveryResponse } from "../../server/backups/recov
 async function recoveryRequest(
   request: Request,
   input: RecoveryInput | null,
-): Promise<RecoveryResponse> {
+): Promise<{ res: RecoveryResponse; doName: string | null }> {
   const target = await requestStub(request);
-  if (!target) return { status: 404, body: { ok: false, error: "Unknown business" } };
-  return (await target.stub.recoveryRequest(input, {
+  if (!target)
+    return { res: { status: 404, body: { ok: false, error: "Unknown business" } }, doName: null };
+  const res = (await target.stub.recoveryRequest(input, {
     clientIp: requestMeta(request).clientIp,
   })) as unknown as RecoveryResponse;
+  return { res, doName: target.doName };
 }
 
 const RecoveryBody = z.object({
@@ -37,13 +39,14 @@ export const Route = createFileRoute("/api/recovery")({
   server: {
     handlers: apiHandlers({
       GET: async ({ request }) => {
-        const res = await recoveryRequest(request, null);
+        const { res } = await recoveryRequest(request, null);
         return jsonResponse(res.body, { status: res.status });
       },
       POST: async ({ request }) => {
         const input = await readJson(request, RecoveryBody);
-        const res = await recoveryRequest(request, input);
-        if (res.restart) await restartWithRestore(request, res.carry ?? null);
+        const { res, doName } = await recoveryRequest(request, input);
+        // The object that answered, not one worked out from the request again.
+        if (res.restart && doName) await restartWithRestore({ doName }, res.carry ?? null);
         return jsonResponse(res.body, { status: res.status });
       },
     }),

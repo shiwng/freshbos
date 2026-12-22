@@ -35,6 +35,7 @@ import { FreshAuthInput, requireFreshOwnerAuth, requireOwnerSession } from "./fr
 import { ExportTableInput, exportTablePage, listExportTables } from "./admin";
 import { forgetRestoredCaches, RestoreInput, runRestore } from "./admin-restore";
 import { perDatabase } from "../runtime/per-database";
+import { PRIMARY_DO_NAME } from "../directory/identity";
 import { defineOp, OpError } from "./types";
 import type { OpContext } from "./types";
 
@@ -246,6 +247,7 @@ export const restorePoint = defineOp({
         appVersion: APP_VERSION,
         by: userSourceId,
         reason: point.kind === "undo" ? "undo" : "settings",
+        doName: restoringObject(ctx),
       });
       return { ok: true as const, carry, restorePointId: point.id };
     } catch (err) {
@@ -255,6 +257,11 @@ export const restorePoint = defineOp({
     }
   },
 });
+
+/** The object this op runs in, as the Worker named it: stamped on a restore's carry. */
+function restoringObject(ctx: OpContext): string {
+  return ctx.request.doName ?? PRIMARY_DO_NAME;
+}
 
 /** A moment can't be closer to the 30-day edge than this: the request takes time to arrive. */
 const MOMENT_EDGE_MS = 5 * 60 * 1000;
@@ -289,6 +296,7 @@ export const restoreMoment = defineOp({
         appVersion: APP_VERSION,
         by: userSourceId,
         reason: "moment",
+        doName: restoringObject(ctx),
       });
       return { ok: true as const, carry, moment: target.createdAt };
     } catch (err) {

@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RestorePointInput } from "../../../../server/ops/backups";
 import {
   apiHandlers,
+  businessOfResult,
   callOp,
   jsonResponse,
   opResponse,
@@ -25,7 +26,7 @@ export const Route = createFileRoute("/api/backups/restore-points/restore")({
           await readJson(request, RestorePointInput),
         );
         if (!result.ok) return opResponse(result);
-        await restartWithRestore(request, result.data.carry);
+        await restartWithRestore(businessOfResult(result), result.data.carry);
         return jsonResponse({ ok: true, restorePointId: result.data.restorePointId });
       },
     }),

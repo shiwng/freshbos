@@ -8,7 +8,7 @@
  */
 import { env, exports } from "cloudflare:workers";
 import type { ZodType } from "zod";
-import { MAX_UPLOAD_BYTES } from "./file-storage";
+import { businessBucketKey, MAX_UPLOAD_BYTES } from "./file-storage";
 import { LIST_PAGE_ROWS } from "./list-paging";
 import type { OpInput, OpName, OpOutput } from "./ops";
 import type { OpResult, RequestMeta } from "./ops/types";
@@ -109,7 +109,7 @@ async function fallBack<K extends OpName>(
   const target = (await personsBusiness(request, exclude).catch(() => null)) ?? primaryTarget();
   const result = await callAt(request, target, op, input, method);
   const id = target.doName === PRIMARY_DO_NAME ? null : target.businessId;
-  return {
+  return ranIn(target, {
     ...result,
     headers: [
       ...result.headers,
@@ -121,7 +121,35 @@ async function fallBack<K extends OpName>(
       ],
       [BUSINESS_SWITCHED_HEADER, id ?? ""],
     ],
-  };
+  });
+}
+
+/**
+ * The business each op result was produced in (callOp may run an op somewhere other than the
+ * business the request names: fallBack). Whatever a route does next for that op (reading its
+ * files from R2, restarting its object) must happen in that same business, never one worked
+ * out from the request again.
+ */
+const resultBusiness = new WeakMap<object, BusinessTarget>();
+
+function ranIn<T extends object>(target: BusinessTarget, result: T): T {
+  resultBusiness.set(result, target);
+  return result;
+}
+
+/** The business an op result from callOp came from, or null for one that ran nowhere (404). */
+export function businessOfResult(result: object): BusinessTarget | null {
+  return resultBusiness.get(result) ?? null;
+}
+
+/**
+ * The R2 key of `key` in the business `result` (from callOp) ran in, as the object itself keys it
+ * (src/server/file-storage.ts businessBucketKey). Throws when the result ran in no business.
+ */
+export function resultBucketKey(result: object, key: string): string {
+  const target = businessOfResult(result);
+  if (!target) throw new Error("Unknown business");
+  return businessBucketKey(target.doName === PRIMARY_DO_NAME ? null : target.businessId, key);
 }
 
 /** The result, with the stale remembered business (`freshbos_business` cookie) cleared. */
@@ -178,7 +206,7 @@ async function routedCall<K extends OpName>(
     await result.body?.cancel();
     return fallBack(request, target.businessId, op, input, method);
   }
-  return result;
+  return ranIn(target, result);
 }
 
 /**
@@ -187,19 +215,21 @@ async function routedCall<K extends OpName>(
  * activity log entry. Never throws: the restore happens whatever the follow-up does.
  */
 export async function restartWithRestore(
-  request: Request,
+  target: Pick<BusinessTarget, "doName"> | null,
   carry: RestoreCarry | null,
 ): Promise<void> {
-  const target = await requestStub(request);
+  // The object whose op scheduled the restore (businessOfResult), never one worked out again from
+  // the request: that may name another business than the one the op ran in.
   if (!target) return;
+  const stub = databaseStub(target.doName);
   try {
-    await target.stub.restart();
+    await stub.restart(carry?.doName ?? target.doName);
   } catch {
     // Expected: ctx.abort() ends the call.
   }
   if (!carry) return;
   try {
-    await target.stub.afterRestore(carry);
+    await stub.afterRestore(carry);
   } catch (err) {
     console.error("Recording the restore on the restarted database failed", err);
   }

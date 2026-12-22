@@ -6,8 +6,7 @@
  * bulk download.
  */
 import { env } from "cloudflare:workers";
-import { ApiError } from "./rpc";
-import { requestBucketKey } from "./business-routing";
+import { ApiError, resultBucketKey } from "./rpc";
 import { createZipStream } from "./services/zip";
 import type { ZipEntry } from "./services/zip";
 import type { OpResult } from "./ops/types";
@@ -15,12 +14,17 @@ import type { OpResult } from "./ops/types";
 /**
  * A stored file's bytes, read by the Worker straight from the FILES R2 bucket. Null when there's
  * no bucket or the object isn't in it (an install without R2 keeps files in the database): the
- * caller then asks the Durable Object for that one file. Keys always come from the database.
+ * caller then asks the Durable Object for that one file. Keys always come from the database, read
+ * by the op `listed` (from callOp).
  */
-export async function readFromBucket(request: Request, key: string): Promise<Uint8Array | null> {
+export async function readFromBucket(
+  listed: OpResult<unknown>,
+  key: string,
+): Promise<Uint8Array | null> {
   const bucket = (env as { FILES?: R2Bucket }).FILES;
   if (!bucket || !key) return null;
-  const obj = await bucket.get(await requestBucketKey(request, key));
+  // The business of the op that listed the key, which is where it was checked.
+  const obj = await bucket.get(resultBucketKey(listed, key));
   return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
 }
 

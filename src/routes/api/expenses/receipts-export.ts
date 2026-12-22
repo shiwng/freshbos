@@ -24,7 +24,7 @@ export const Route = createFileRoute("/api/expenses/receipts-export")({
           listed.data.entries,
           async (entry) => {
             const data =
-              (await readFromBucket(request, entry.key)) ??
+              (await readFromBucket(listed, entry.key)) ??
               bytesOf(
                 await callOp(request, "expenses.exportReceiptFile", {
                   fileSourceId: entry.fileSourceId,

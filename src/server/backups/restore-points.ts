@@ -351,6 +351,11 @@ export async function bookmarkForTime(sqlite: object, at: Date): Promise<Restore
 
 /** What a restore carries over to the restarted object, whose database no longer has it. */
 export type RestoreCarry = {
+  /**
+   * The object that scheduled the restore: only it restarts and takes the carry (a carry handed to
+   * another business's object is refused, see FreshbosDatabaseDO.afterRestore).
+   */
+  doName: string;
   /** Every restore point known before the restore (the restore rolls the table back too). */
   points: RestorePoint[];
   /** The bookmark for the moment before the restore: restoring it undoes the restore. */
@@ -366,7 +371,7 @@ export type RestoreCarry = {
 export async function scheduleRestore(
   sqlite: MigratableDatabase,
   point: RestoreTarget,
-  details: { appVersion: string; by: string | null; reason: string },
+  details: { appVersion: string; by: string | null; reason: string; doName: string },
 ): Promise<RestoreCarry> {
   const pitr = pitrFor(sqlite);
   if (!pitr) throw new PitrUnavailableError();
@@ -384,6 +389,7 @@ export async function scheduleRestore(
     `[${APP_NAME}] Restoring the database to ${point.id === null ? "the moment" : `restore point ${point.id}`} (${point.createdAt}). To undo it, restore bookmark ${undoBookmark}.`,
   );
   return {
+    doName: details.doName,
     points,
     undo: {
       bookmark: undoBookmark,

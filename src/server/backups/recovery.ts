@@ -291,6 +291,8 @@ export async function handleRecovery(
     setupToken: string | null | undefined;
     hold: HoldStore | null;
     current: { appVersion: string; commit: string };
+    /** This object's name, stamped on the restore's carry (only it may take it). */
+    doName: string;
   },
 ): Promise<RecoveryResponse> {
   const codeKind = deps.setupToken ? "token" : "code";
@@ -413,6 +415,7 @@ export async function handleRecovery(
       appVersion: state.appVersion,
       by: null,
       reason: "recovery",
+      doName: deps.doName,
     });
   } catch (err) {
     await deps.hold?.delete().catch(() => {});

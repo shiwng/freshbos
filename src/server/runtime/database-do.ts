@@ -852,21 +852,36 @@ export class FreshbosDatabaseDO extends DurableObject<WorkerEnv> {
       setupToken: this.config.runtimeEnv.setupToken,
       hold: this.hold,
       current: { appVersion: APP_VERSION, commit: APP_COMMIT },
+      doName: this.doName,
     });
   }
 
   /**
    * Workers RPC: restarts the object, which applies a restore set with
-   * `onNextSessionRestoreBookmark`. Only called by routes after an op allowed it. The call itself
+   * `onNextSessionRestoreBookmark`. Only called by routes after an op allowed it, naming the object
+   * whose op scheduled the restore (`carry.doName`): any other object refuses. The call itself
    * rejects (the object is gone); the caller ignores that.
    */
-  async restart(): Promise<void> {
+  async restart(doName: string): Promise<void> {
+    if (doName !== this.doName) {
+      console.error(`[${APP_NAME}] A restart meant for ${doName} reached ${this.doName}: refused.`);
+      return;
+    }
     this.ctx.abort("Restarting to restore the database");
   }
 
-  /** Workers RPC, on the restarted object: puts back the restore points list and logs the restore. */
+  /**
+   * Workers RPC, on the restarted object: puts back the restore points list and logs the restore.
+   * Only the carry this object's own op made (`carry.doName`): another business's is refused.
+   */
   async afterRestore(carry: RestoreCarry): Promise<void> {
     if (!this.sqlite) return;
+    if (carry.doName !== this.doName) {
+      console.error(
+        `[${APP_NAME}] A restore carry from ${carry.doName} reached ${this.doName}: refused.`,
+      );
+      return;
+    }
     applyRestoreCarry(this.sqlite, carry, this.recovery ? undefined : this.services.recordEvent);
   }
 }

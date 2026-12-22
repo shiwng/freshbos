@@ -152,18 +152,23 @@ const databaseNamespace = {
             setupToken: backend().services.env.setupToken,
             hold: backend().hold ?? null,
             current: { appVersion: APP_VERSION, commit: APP_COMMIT },
+            doName: name,
           }),
         ),
-      restart: async () => {
+      // As FreshbosDatabaseDO: an object refuses a restart or carry meant for another one.
+      restart: async (doName: string) => {
+        if (doName !== name) return;
         backend().restarts = (backend().restarts ?? 0) + 1;
         throw new Error("Durable Object reset because its code was updated");
       },
-      afterRestore: async (carry: RestoreCarry) =>
+      afterRestore: async (carry: RestoreCarry) => {
+        if (carry.doName !== name) return;
         applyRestoreCarry(
           backend().services.sqlite,
           rpcCopy(carry),
           backend().services.recordEvent,
-        ),
+        );
+      },
       receiveReceiptEmail: async (email: InboundReceiptEmail) =>
         rpcCopy(await ingestReceiptEmail(backend().services, rpcCopy(email))),
     };

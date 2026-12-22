@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RestoreMomentInput } from "../../../server/ops/backups";
 import {
   apiHandlers,
+  businessOfResult,
   callOp,
   jsonResponse,
   opResponse,
@@ -25,7 +26,7 @@ export const Route = createFileRoute("/api/backups/restore-moment")({
           await readJson(request, RestoreMomentInput),
         );
         if (!result.ok) return opResponse(result);
-        await restartWithRestore(request, result.data.carry);
+        await restartWithRestore(businessOfResult(result), result.data.carry);
         return jsonResponse({ ok: true, moment: result.data.moment });
       },
     }),

@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { env } from "cloudflare:workers";
-import { requestBucketKey } from "../../../server/business-routing";
-import { ApiError, apiHandlers, callOp, opResponse } from "../../../server/rpc";
+import { ApiError, apiHandlers, callOp, opResponse, resultBucketKey } from "../../../server/rpc";
 
 /**
  * GET /api/admin/export-file?key=<key>: one stored file, for `pnpm run backup` (#911). Needs the
@@ -30,7 +29,7 @@ export const Route = createFileRoute("/api/admin/export-file")({
         const bucket = (env as { FILES?: R2Bucket }).FILES;
         let bucketKey: string;
         try {
-          bucketKey = await requestBucketKey(request, file.key);
+          bucketKey = resultBucketKey(result, file.key);
         } catch {
           throw new ApiError(404, "No stored file has that key");
         }
