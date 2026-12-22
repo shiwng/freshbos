@@ -89,6 +89,21 @@ describe("the share link in a notification email", () => {
     s.expectNoLinkStored();
   });
 
+  it("is left out of an email queued for a client the invoice was then moved away from", async () => {
+    const s = await setup();
+    const res = await s.t.request("POST", "/api/invoices/11/comments", { body: "Thanks" });
+    expect(res.status).toBe(200);
+    const [queued] = listNotificationEmails(s.t.db);
+    expect(queued).toMatchObject({ entitySourceId: "11", clientSourceId: "1" });
+    // Staff move the invoice to Globex before the email goes out (or while it waits for a retry).
+    s.t.sqlite.prepare("UPDATE invoices SET client_source_id = '2' WHERE source_id = '11'").run();
+    await s.deliver();
+    const mail = s.mailTo("ap@acme.example.com");
+    expect(mail).not.toContain("/view/invoice/");
+    expect(mail).not.toContain("freshbos-share-link");
+    s.expectNoLinkStored();
+  });
+
   it("isn't added to the owner's email about a comment", async () => {
     const s = await setup();
     const token = getOrCreatePublicToken(s.t.sqlite, "invoice", "11");

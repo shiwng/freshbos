@@ -1088,6 +1088,14 @@ function invoiceFromEstimate(ctx: OpContext, estimateSourceId: string): InvoiceR
 }
 
 /**
+ * Whether staff moved the invoice made from this estimate to another client. That revoked the
+ * invoice's share link, so the estimate's link mustn't hand its first client a new one.
+ */
+function invoiceMovedAway(est: EstimateRow, inv: InvoiceRow | undefined): boolean {
+  return Boolean(inv) && (inv!.clientSourceId ?? null) !== (est.clientSourceId ?? null);
+}
+
+/**
  * Whether staff deleted an invoice made from this estimate. The client's link doesn't make another:
  * the business decides what's owed now, so the client is asked to contact it.
  */
@@ -1117,7 +1125,10 @@ function estimateDeposit(ctx: OpContext, est: EstimateRow) {
   );
   if (amountMinor <= 0) return null;
   const accepted = Boolean(est.accepted);
-  const inv = invoiceFromEstimate(ctx, est.sourceId);
+  const found = invoiceFromEstimate(ctx, est.sourceId);
+  // An invoice moved to another client is no longer this client's: shown as if staff deleted it.
+  const moved = invoiceMovedAway(est, found);
+  const inv = moved ? undefined : found;
   const currency = (
     est.currencyCode ||
     inv?.currencyCode ||
@@ -1147,7 +1158,7 @@ function estimateDeposit(ctx: OpContext, est: EstimateRow) {
     Math.ceil(dueMinor / step) * step,
     currencyMinor(est.amount, est.currencyCode),
   );
-  const invoiceDeleted = estimateInvoiceDeleted(ctx, est.sourceId);
+  const invoiceDeleted = moved || estimateInvoiceDeleted(ctx, est.sourceId);
   return {
     amount: formatCurrencyMinor(amountMinor, est.currencyCode),
     due: formatCurrencyMinor(offeredMinor, est.currencyCode),
@@ -1234,7 +1245,7 @@ async function invoiceForEstimatePayment(ctx: OpContext, token: string): Promise
   )
     throw new OpError(409, "This estimate doesn't ask for a deposit.");
   let inv = invoiceFromEstimate(ctx, est.sourceId);
-  if (!inv && estimateInvoiceDeleted(ctx, est.sourceId))
+  if (invoiceMovedAway(est, inv) || (!inv && estimateInvoiceDeleted(ctx, est.sourceId)))
     throw new OpError(
       409,
       "This estimate can't be paid online. Please contact the business to pay it.",
@@ -1255,7 +1266,7 @@ async function invoiceForEstimatePayment(ctx: OpContext, token: string): Promise
     await executeResourceAction(ctx.db, "invoices", converted.invoiceSourceId, "mark_sent");
     inv = invoiceFromEstimate(ctx, est.sourceId);
   }
-  if (!inv || !isInvoicePayable(inv))
+  if (!inv || invoiceMovedAway(est, inv) || !isInvoicePayable(inv))
     throw new OpError(409, "This estimate's invoice can't be paid online.", {
       code: "not_payable",
     });

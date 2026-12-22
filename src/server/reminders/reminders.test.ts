@@ -384,6 +384,34 @@ describe("who reminders go to (FreshBooks: whoever the invoice was sent to)", ()
     expect(s.sends[3].cc ?? []).toEqual([]);
   });
 
+  it("doesn't remind the first client of an invoice staff moved to another client", async () => {
+    const s = setup();
+    const i = s.invoice({ lateReminders: [ON(1)] });
+    await sendEmail(s.t.db, {
+      entityType: "invoice",
+      entitySourceId: i.sourceId,
+      clientSourceId: s.client.sourceId,
+      toEmail: "billing@acme.example",
+      attachPdf: false,
+    });
+    const other = any(
+      createTypedResource(s.t.db, "clients", {
+        organization: "Initech",
+        email: "ap@initech.example",
+      }),
+    );
+    s.t.db
+      .update(schema.invoices)
+      .set({ clientSourceId: other.sourceId })
+      .where(eq(schema.invoices.sourceId, i.sourceId))
+      .run();
+    await sendReminderNow(s.deps, i.sourceId);
+    expect(s.sends[1].to).toEqual(["ap@initech.example"]);
+    await s.step(addIsoDays(s.today, 1));
+    expect(s.sends[2].to).toEqual(["ap@initech.example"]);
+    expect(s.sends.slice(1).flatMap((m) => m.to)).not.toContain("billing@acme.example");
+  });
+
   it("falls back to the client's primary email for an invoice never emailed from here", async () => {
     const s = setup();
     const i = s.invoice();

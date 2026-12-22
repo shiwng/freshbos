@@ -10,8 +10,8 @@
  *   line is marked as the late fee (see isLateFeeLine), and its name and description are in the
  *   client's language ("Frais de retard" for a French client).
  * - Each invoice carries its own settings (see ./config.ts for where they come from).
- * - A reminder goes to whoever the invoice was last emailed to, To and Cc, else the client's primary
- *   email (see invoiceRecipients).
+ * - A reminder goes to whoever the invoice was last emailed to while it was its current client's, To
+ *   and Cc, else the client's primary email (see invoiceRecipients).
  * - The reminder email is in the client's language while the business uses the built-in text. A
  *   subject or message the business customised (Settings → Reminders) is sent as written, the way
  *   saved email templates are (Settings → Email). Amounts and dates use the client's formatting.
@@ -862,6 +862,7 @@ function normalizeAmount(v: string | null): string {
 export function invoiceRecipients(
   db: DatabaseClient,
   invoiceSourceId: string,
+  clientSourceId: string | null,
 ): { to: string; cc: string | null } | null {
   const rows = db
     .select()
@@ -875,10 +876,16 @@ export function invoiceRecipients(
     )
     .orderBy(desc(sentEmails.sentAt), desc(sentEmails.id))
     .all();
-  // The invoice email itself, not a reminder, receipt or other notification filed under it.
+  // The invoice email itself, not a reminder, receipt or other notification filed under it. Only an
+  // email sent while the invoice was this client's: one moved to another client isn't reminded to
+  // the first client's address (the reminder carries a link to it), but to the current client's.
   const last = rows.find((r) => {
     const raw = r.rawJson as Record<string, unknown> | null;
-    return !raw?.type && Boolean(r.toEmail?.trim());
+    return (
+      !raw?.type &&
+      Boolean(r.toEmail?.trim()) &&
+      (r.clientSourceId ?? null) === (clientSourceId ?? null)
+    );
   });
   return last ? { to: last.toEmail!, cc: last.ccEmail?.trim() || null } : null;
 }
@@ -895,7 +902,9 @@ async function sendReminderEmail(
 ) {
   const msg = composeReminder(deps, inv, opts);
   // An address given for this send (Send Reminder) wins; otherwise the invoice's last recipients.
-  const recipients = opts.toEmail ? null : invoiceRecipients(deps.db, inv.sourceId);
+  const recipients = opts.toEmail
+    ? null
+    : invoiceRecipients(deps.db, inv.sourceId, inv.clientSourceId);
   return sendEmail(deps.db, {
     entityType: "invoice",
     entitySourceId: inv.sourceId,

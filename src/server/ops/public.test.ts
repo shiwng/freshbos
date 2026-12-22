@@ -1701,6 +1701,56 @@ describe("Stripe Checkout for an invoice", () => {
     ).toMatchObject({ payable: false, contactToPay: true, invoiceUrl: null });
   });
 
+  it("gives the estimate's client no link to its invoice once staff move it to another client", async () => {
+    const t = await setup({ stripeSecretKey: "sk_test_x", stripeWebhookSecret: "whsec_test" });
+    writeSettingsSection(t.db, "payments", { stripe: true, stripeWebhookSecret: "whsec_test" });
+    t.db
+      .insert(clients)
+      .values([
+        { sourceId: "c-acme", organization: "Acme Inc.", currencyCode: "USD", rawJson: {} },
+        { sourceId: "c-globex", organization: "Globex", currencyCode: "USD", rawJson: {} },
+      ])
+      .run();
+    const est = createTypedResource(t.db, "estimates", {
+      clientSourceId: "c-acme",
+      currencyCode: "USD",
+      depositAmount: 30,
+      lines: [{ name: "Design", qty: 1, unitCost: "100.00" }],
+    }) as Record<string, any>;
+    const estId = String(est.sourceId);
+    await executeResourceAction(t.db, "estimates", estId, "mark_sent");
+    await executeResourceAction(t.db, "estimates", estId, "accept");
+    const token = getOrCreatePublicToken(t.sqlite, "estimate", estId);
+    t.signOut();
+    const stripe = fakeStripe();
+    const payDeposit = () =>
+      t.run(
+        "public.estimateCheckout",
+        { token, pay: "deposit" },
+        "POST",
+        `/api/public/estimates/${token}/checkout`,
+      );
+    const deposit = async () =>
+      data(await t.run("public.estimate", { token }, "GET", `/api/public/estimates/${token}`)).data
+        .deposit;
+    const fromEstimate = () =>
+      t.db.select().from(invoices).where(eq(invoices.estimateSourceId, estId)).all();
+
+    expect(data(await payDeposit()).invoiceUrl).toContain("/view/invoice/");
+    expect((await deposit()).invoiceUrl).toContain("/view/invoice/");
+    // Staff find the invoice belongs to another client and move it.
+    t.sqlite
+      .prepare("UPDATE invoices SET client_source_id = 'c-globex' WHERE estimate_source_id = ?")
+      .run(estId);
+
+    expect(await deposit()).toMatchObject({ payable: false, contactToPay: true, invoiceUrl: null });
+    const again = await payDeposit();
+    expect(again).toMatchObject({ ok: false, status: 409, details: { code: "contact_business" } });
+    expect(JSON.stringify(again)).not.toContain("/view/invoice/");
+    expect(fromEstimate()).toHaveLength(1);
+    expect(stripe.created).toEqual([3000]);
+  });
+
   it("pays an accepted estimate's deposit on the invoice it becomes", async () => {
     const t = await setup({ stripeSecretKey: "sk_test_x", stripeWebhookSecret: "whsec_test" });
     writeSettingsSection(t.db, "payments", { stripe: true, stripeWebhookSecret: "whsec_test" });

@@ -1277,19 +1277,42 @@ function shareLinkMarker(kind: "invoice" | "estimate", sourceId: string): string
 }
 const SHARE_LINK_MARKER = /\[\[freshbos-share-link:(invoice|estimate):([^\]\s]+)\]\]/g;
 
+/** The client a document belongs to now, or undefined when there is no such document. */
+function currentClientOf(
+  db: DatabaseClient,
+  kind: "invoice" | "estimate",
+  id: string,
+): string | null | undefined {
+  const table = kind === "invoice" ? invoices : estimates;
+  const row = db
+    .select({ clientSourceId: table.clientSourceId })
+    .from(table)
+    .where(eq(table.sourceId, id))
+    .get();
+  return row ? (row.clientSourceId ?? null) : undefined;
+}
+
 /**
  * What was sent (with the real share link) and what Sent Emails keeps (without it). An email only
- * gets the link of the document it is about (`about`).
+ * gets the link of the document it is about (`about`), and only while that document still belongs
+ * to the client the email was written for: moving it to another client revoked its link, and an
+ * email queued before the move mustn't carry a new one to the first client.
  */
 export function resolveShareLinks(
   db: DatabaseClient,
   body: string,
-  about: { entityType: string | null; entitySourceId: string | null },
+  about: {
+    entityType: string | null;
+    entitySourceId: string | null;
+    clientSourceId: string | null;
+  },
 ): { sent: string; stored: string } {
   if (!body.includes("[[freshbos-share-link:")) return { sent: body, stored: body };
   return {
     sent: body.replaceAll(SHARE_LINK_MARKER, (_m, kind: "invoice" | "estimate", id: string) =>
-      kind === about.entityType && id === about.entitySourceId
+      kind === about.entityType &&
+      id === about.entitySourceId &&
+      currentClientOf(db, kind, id) === (about.clientSourceId ?? null)
         ? (portalUrlFor(db, kind, id) ?? "")
         : "",
     ),
@@ -2828,7 +2851,11 @@ export async function sendPaymentThankYou(
   const links = resolveShareLinks(
     deps.db,
     input.body.replaceAll(THANK_YOU_LINK_FIELD, shareLinkMarker("invoice", input.invoiceSourceId)),
-    { entityType: "invoice", entitySourceId: input.invoiceSourceId },
+    {
+      entityType: "invoice",
+      entitySourceId: input.invoiceSourceId,
+      clientSourceId: input.clientSourceId,
+    },
   );
   return sendEmail(deps.db, {
     toEmail: input.to,
