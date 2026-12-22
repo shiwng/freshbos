@@ -9,6 +9,7 @@ import { z } from "zod";
 import { clients } from "../../db/schema";
 import { inJsonArray } from "../../db/sql-lists";
 import { isUnscoped, SCOPED_RESOURCES } from "../services/record-scope";
+import { scopeClientBalances } from "./client-balance-visibility";
 import { filterVisible, scopeOf } from "./record-scope";
 import { defineOp } from "./types";
 import type { OpContext } from "./types";
@@ -79,6 +80,14 @@ function withName<T extends typeof clients.$inferSelect>(c: T) {
   return { ...c, name: (c.organization ?? "").trim() || person || c.email || c.sourceId };
 }
 
+/**
+ * Client rows as the member may read them, named: without their balances for members without
+ * Invoices (#681), as /api/resources/clients sends them.
+ */
+function shown(ctx: OpContext, rows: Array<typeof clients.$inferSelect>) {
+  return scopeClientBalances(ctx, "clients", rows.map(withName));
+}
+
 /** True when the member sees every client (no Client Access limits). */
 function seesEveryClient(ctx: OpContext): boolean {
   return !SCOPED_RESOURCES.has("clients") || isUnscoped(scopeOf(ctx));
@@ -112,11 +121,11 @@ export const pickClients = defineOp({
           ),
         )
         .all();
-      return { data: filterVisible(ctx, "clients", rows).map(withName) };
+      return { data: shown(ctx, filterVisible(ctx, "clients", rows)) };
     }
     if (ids) {
       const rows = db.select().from(clients).where(inJsonArray(clients.sourceId, ids)).all();
-      return { data: filterVisible(ctx, "clients", rows).map(withName) };
+      return { data: shown(ctx, filterVisible(ctx, "clients", rows)) };
     }
     const max = limit ?? 20;
     const parts: SQL[] = [visibleStates(includeArchived, includeDeleted)];
@@ -135,6 +144,6 @@ export const pickClients = defineOp({
     const rows = seesEveryClient(ctx)
       ? query.limit(max).all()
       : filterVisible(ctx, "clients", query.all()).slice(0, max);
-    return { data: rows.map(withName) };
+    return { data: shown(ctx, rows) };
   },
 });

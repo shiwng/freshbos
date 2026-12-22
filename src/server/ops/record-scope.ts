@@ -7,7 +7,7 @@
  */
 import { eq } from "drizzle-orm";
 import { JSON_LIST_SQL, inJsonArray, jsonListParam } from "../../db/sql-lists";
-import { projects, users } from "../../db/schema";
+import { estimates, invoices, projects, users } from "../../db/schema";
 import {
   canSeeProject,
   canSeeRow,
@@ -26,6 +26,7 @@ import type { ClientParentTable, RecordScope } from "../services/record-scope";
 import {
   isAccountEmailType,
   redactDocumentLinks,
+  notificationEmailAccess,
   sentEmailModuleAllows,
 } from "../../shared/account-emails";
 import { unwrapBody } from "../repositories/resources";
@@ -205,9 +206,40 @@ export function canSeeSentEmail(ctx: OpContext, row: unknown): boolean {
       ctx.session.member.permissions,
     ).allowed;
   }
+  // Notification emails go by the event they are about, as the bell does: an off-site backup
+  // failure is the owner's, a security notice the owners' and admins', a client's comment needs
+  // the module of the document it was left on.
+  if (type?.toLowerCase() === "notification") return canSeeNotificationEmail(ctx, row);
   // Every other email needs the module of the document it belongs to (sentEmailModuleAllows):
   // invoice emails need Invoices, whichever page lists them (Clients → Sent Emails included).
   return sentEmailModuleAllows(type, ctx.session.member.permissions.modules);
+}
+
+function canSeeNotificationEmail(ctx: OpContext, row: Record<string, unknown>): boolean {
+  const { role, modules } = ctx.session!.member.permissions;
+  const raw = isRecord(row.rawJson) ? row.rawJson : isRecord(row.raw_json) ? row.raw_json : {};
+  const access = notificationEmailAccess(typeof raw.type === "string" ? raw.type : null);
+  if (!access) return false;
+  if ("only" in access) return access.only === "admin" && role === "admin";
+  const allows = (module: string) =>
+    (modules as Record<string, boolean | undefined>)[module] === true;
+  if ("module" in access)
+    return allows(access.module) || (access.orModule ? allows(access.orModule) : false);
+  // A client's comment: on a project, an estimate or an invoice.
+  const docId = String(row.entitySourceId ?? row.entity_source_id ?? "");
+  if (!docId) return false;
+  const on = (table: typeof projects | typeof estimates | typeof invoices) =>
+    Boolean(
+      ctx.db
+        .select({ sourceId: table.sourceId })
+        .from(table)
+        .where(eq(table.sourceId, docId))
+        .get(),
+    );
+  if (on(projects)) return allows("projects");
+  if (on(estimates)) return allows("estimates");
+  if (on(invoices)) return allows("invoices");
+  return false;
 }
 
 /**
@@ -229,10 +261,41 @@ export function visibleSentEmail<T>(ctx: OpContext, row: T): T {
   return out as T;
 }
 
+/**
+ * History notes (auditLogs: the team's internal comments on an invoice or an estimate, and history
+ * imported from FreshBooks) need the module of the document they are on: the route opens with
+ * Invoices or Estimates, so each row is checked. A row that names no document needs both.
+ */
+export function canSeeAuditLog(ctx: OpContext, row: unknown): boolean {
+  if (!ctx.session || ctx.session.member.role === "owner") return true;
+  if (!isRecord(row)) return false;
+  const { modules } = ctx.session.member.permissions;
+  const raw = isRecord(row.rawJson) ? row.rawJson : {};
+  const pick = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = row[k] ?? raw[k];
+      if (v !== undefined && v !== null && String(v) !== "") return String(v);
+    }
+    return "";
+  };
+  const type = pick("entityType", "entity_type").toLowerCase();
+  const onInvoice =
+    type === "invoice" ||
+    (!type && Boolean(pick("invoiceSourceId", "invoice_source_id", "invoiceid")));
+  const onEstimate =
+    type === "estimate" ||
+    (!type && Boolean(pick("estimateSourceId", "estimate_source_id", "estimateid")));
+  if (onInvoice && !onEstimate) return modules.invoices === true;
+  if (onEstimate && !onInvoice) return modules.estimates === true;
+  return modules.invoices === true && modules.estimates === true;
+}
+
 /** Drops the rows of `resource` the member may not see. */
 export function filterVisible<T>(ctx: OpContext, resource: string, rows: T): T {
   if (resource === "sentEmails" && Array.isArray(rows))
     rows = rows.filter((row) => canSeeSentEmail(ctx, row)) as T;
+  if (resource === "auditLogs" && Array.isArray(rows))
+    rows = rows.filter((row) => canSeeAuditLog(ctx, row)) as T;
   if (!SCOPED_RESOURCES.has(resource) || !Array.isArray(rows)) return rows;
   const scope = scopeOf(ctx);
   if (isUnscoped(scope)) return rows;
@@ -279,6 +342,7 @@ export function assertMayDelete(ctx: OpContext, resource: string, row: unknown):
 /** 404 when the record exists but is outside the member's scope. */
 export function assertVisible(ctx: OpContext, resource: string, row: unknown): void {
   if (resource === "sentEmails" && !canSeeSentEmail(ctx, row)) throw new OpError(404, "Not found");
+  if (resource === "auditLogs" && !canSeeAuditLog(ctx, row)) throw new OpError(404, "Not found");
   if (!SCOPED_RESOURCES.has(resource) || !row || typeof row !== "object") return;
   const scope = scopeOf(ctx);
   if (isUnscoped(scope)) return;

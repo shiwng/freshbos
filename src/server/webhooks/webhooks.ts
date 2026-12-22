@@ -33,6 +33,7 @@ import {
   webhookResourceForNoun,
 } from "../../shared/webhook-events";
 import type { WebhookAction } from "../../shared/webhook-events";
+import { withoutClientBalances } from "../ops/client-balance-visibility";
 import { assertVisible, canSeeClient } from "../ops/record-scope";
 import type { OpContext } from "../ops/types";
 import { getResource, stripCredentialKeys } from "../repositories/resources";
@@ -459,27 +460,34 @@ export function queueWebhookEvents(
           ? agreementPayload(deps.db, ev.objectId)
           : (getResource(deps.db, ev.resource, ev.objectId) ?? null);
       const eventId = newId("evt");
-      const body = JSON.stringify({
-        id: eventId,
-        name,
-        object: ev.noun,
-        action: ev.action,
-        object_id: ev.objectId,
-        user_id: text(payload.userSourceId) || null,
-        created_at: new Date().toISOString(),
-        data: payloadData(row),
-      });
+      const createdAt = new Date().toISOString();
+      const bodyOf = (data: unknown) =>
+        JSON.stringify({
+          id: eventId,
+          name,
+          object: ev.noun,
+          action: ev.action,
+          object_id: ev.objectId,
+          user_id: text(payload.userSourceId) || null,
+          created_at: createdAt,
+          data: payloadData(data),
+        });
+      const body = bodyOf(row);
       for (const hook of subscribed) {
         const userId = hook.created_by_user_source_id;
         if (!owners.has(userId)) owners.set(userId, webhookOwner(deps.db, userId));
         const owner = owners.get(userId);
         if (!owner || !memberCanSee(deps, owner, ev.resource, ev.objectId, row)) continue;
+        // A client's balances are for members with Invoices (#681): a webhook made by an admin
+        // whose Invoices module is off gets the client without them, as the API would send it.
+        const hidesBalances =
+          ev.resource === "clients" && owner.permissions.modules.invoices !== true;
         insertDelivery(deps.sqlite, {
           webhookSourceId: hook.source_id,
           eventId,
           eventName: name,
           objectId: ev.objectId,
-          payload: body,
+          payload: hidesBalances ? bodyOf(withoutClientBalances(row)) : body,
         });
         queued += 1;
       }

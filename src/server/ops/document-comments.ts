@@ -34,7 +34,7 @@ import { getOrCreatePublicToken, rateLimit } from "../services/auth-store";
 import { getBusinessProfile } from "../settings-store";
 import { APP_NAME } from "../../shared/app-info";
 import { clientDisplayName, requireFullPortalAccess, requirePortalAuth } from "./client-portal";
-import { sessionOf } from "./domain-shared";
+import { mayRead, sessionOf } from "./domain-shared";
 import {
   findEstimateByToken,
   findInvoiceByToken,
@@ -186,11 +186,17 @@ function clientDto(ctx: OpContext, rows: CommentRow[]) {
 
 function staffDto(ctx: OpContext, rows: CommentRow[]) {
   const attached = postFiles(ctx, rows);
+  // An author's email address: a client's for members who may read clients, a team member's for
+  // those who may read the team, as /api/resources/clients and /api/team-members decide.
+  const seesClientEmails = mayRead(ctx, "/api/resources/clients");
+  const seesTeamEmails = mayRead(ctx, "/api/team-members");
   return rows.map((c) => ({
     id: c.sourceId,
     fromClient: c.authorType === "client",
     author: c.authorName,
-    authorEmail: c.authorEmail,
+    authorEmail: (c.authorType === "client" ? seesClientEmails : seesTeamEmails)
+      ? c.authorEmail
+      : null,
     body: c.body,
     createdAt: c.createdAt,
     parentId: c.parentSourceId ?? null,

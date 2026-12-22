@@ -1141,7 +1141,12 @@ export const update = defineOp({
     const saved = result.data
       ? getResource(ctx.db, resource, input.sourceId, savedLookup)
       : undefined;
-    return { ...result, ...(saved ? { version: recordVersion(saved) } : {}) };
+    // Members without Invoices don't see a client's balances (#681), in the answer to a save too.
+    return {
+      ...result,
+      data: shownRows(ctx, resource, result.data),
+      ...(saved ? { version: recordVersion(saved) } : {}),
+    };
   },
 });
 
@@ -2100,10 +2105,31 @@ export const action = defineOp({
     if (!result.ok) ctx.setStatus(400);
     if (expenseCounts && result.ok) Object.assign(result, expenseCounts);
     // A project manager made the draft but can't open invoices: they get its id, not the invoice.
+    // A preview comes back as its totals only: its lines carry each teammate's rate and every
+    // colleague's billable expenses, which a manager without Invoices doesn't see.
     if (asManager) {
-      const { data: _invoice, ...rest } = result as Record<string, unknown>;
-      return { ...rest, ok: result.ok };
+      const { data: _invoice, preview, ...rest } = result as Record<string, unknown>;
+      return {
+        ...rest,
+        ok: result.ok,
+        ...(isRecord(preview)
+          ? {
+              preview: {
+                currencyCode: preview.currencyCode,
+                total: preview.total,
+                entriesCount: preview.entriesCount,
+              },
+            }
+          : {}),
+      };
     }
+    // An archived or restored client comes back without its balances for members without
+    // Invoices (#681), as GET sends it.
+    if (resource === "clients" && isRecord((result as { data?: unknown }).data))
+      return {
+        ...result,
+        data: shownRows(ctx, resource, (result as { data: Record<string, unknown> }).data),
+      };
     return result;
   },
 });

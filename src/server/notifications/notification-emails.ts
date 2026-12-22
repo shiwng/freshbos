@@ -1858,6 +1858,11 @@ function projectCommentMessages(
   const toTeamMembers = teamEmails();
   if (!project.clientAccess || project.internal) return toTeamMembers;
   if (parent && parent.authorType !== "client") return toTeamMembers;
+  // A post of the project's earlier client (the project moved to another client): the portal hides
+  // it and its replies from this client (clientThread in src/server/ops/document-comments.ts), so a
+  // reply to it isn't emailed to them either.
+  if (parent && parent.clientSourceId && parent.clientSourceId !== project.clientSourceId)
+    return toTeamMembers;
   const clientEmail = parseAddress(text(client?.email));
   if (!clientEmail) return toTeamMembers;
   // The comment reply template (Settings → Email), with the project name as {{project}}. The link

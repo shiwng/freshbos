@@ -76,7 +76,73 @@ export function sentEmailModuleAllows(
   if (type === "bill") return modules.bills === true;
   // An emailed report (#962): its log entry is for members who have Reports.
   if (type === "report") return modules.reports === true && modules.invoices === true;
-  return modules.invoices === true;
+  // A reply to a client's post in a project's discussion.
+  if (type === "project") return modules.projects === true;
+  if (INVOICE_EMAIL_TYPES.has(type)) return modules.invoices === true;
+  // Anything else (notification emails, settings and sign-in notices, types added later) isn't
+  // given to a module by default: notification emails are checked by their kind
+  // (notificationEmailAccess), the rest are for owners.
+  return false;
+}
+
+/** Emails a client is sent about an invoice-side document, and custom emails (Invoices). */
+const INVOICE_EMAIL_TYPES: ReadonlySet<string> = new Set([
+  "invoice",
+  "credit_note",
+  "statement",
+  "client_statement",
+  "custom",
+  "recurring_template",
+  "reminder",
+  "late_fee",
+]);
+
+/**
+ * Who may read a notification email (entity type `notification`) in Sent Emails, by its kind (the
+ * `type` in its raw JSON): the module of the event it is about, as the bell decides
+ * (src/server/notifications/event-modules.ts), or "owner" / "admin" for the emails only those are
+ * sent. "document" is a client's comment, whose module is that of the invoice, estimate or project
+ * it was left on. Null: an unknown kind, for owners only.
+ */
+export type NotificationEmailAccess =
+  | { module: string; orModule?: string }
+  | { only: "owner" | "admin" }
+  | { document: true }
+  | null;
+
+export function notificationEmailAccess(kind: string | null | undefined): NotificationEmailAccess {
+  switch ((kind ?? "").toLowerCase()) {
+    case "offsite_backup_failed":
+      return { only: "owner" };
+    case "security_advisory":
+    case "security_release_announced":
+      return { only: "admin" };
+    case "estimate_accepted":
+    case "estimate_not_viewed":
+      return { module: "estimates" };
+    case "invoice_viewed":
+    case "invoice_not_viewed":
+    case "invoice_overdue":
+    case "invoice_delivery_failed":
+    case "recurring_invoice_sent":
+    case "recurring_error":
+      return { module: "invoices" };
+    case "payment_failed":
+    case "payment_received":
+    case "payment_recorded_as_credit":
+    case "online_payment_declined":
+      return { module: "payments", orModule: "invoices" };
+    case "bank_connection_broken":
+      return { module: "banking" };
+    case "project_post":
+    case "project_member_added":
+    case "client_file":
+      return { module: "projects" };
+    case "client_comment":
+      return { document: true };
+    default:
+      return null;
+  }
 }
 
 /**
