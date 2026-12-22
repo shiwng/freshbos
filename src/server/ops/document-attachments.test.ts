@@ -180,6 +180,47 @@ describe("invoice and estimate attachments", () => {
     expect((await raw(att.url)).status).toBe(404);
   });
 
+  it("stream from R2 in the Worker on share links, never through one Durable Object call", async () => {
+    const { t, raw, upload } = await setup();
+    const big = new Uint8Array(1024 * 1024).fill(0x20);
+    big.set(PDF);
+    expect((await upload("/api/invoices/inv-1/attachments", big, "Large scope.pdf")).status).toBe(
+      201,
+    );
+    expect((await upload("/api/estimates/est-1/attachments", big, "Large plan.pdf")).status).toBe(
+      201,
+    );
+    const invToken = (await t.request("GET", "/api/invoices/inv-1/share-link")).json.token;
+    const estToken = (await t.request("GET", "/api/estimates/est-1/share-link")).json.token;
+    t.setCookie("");
+    const urls = [
+      (await t.request("GET", `/api/public/invoices/${invToken}`)).json.data.attachments[0].url,
+      (await t.request("GET", `/api/public/estimates/${estToken}`)).json.data.attachments[0].url,
+    ];
+    // A FILES bucket for the Worker, backed by the objects the Durable Object wrote.
+    const gets: string[] = [];
+    t.backend.bindings = {
+      FILES: {
+        async get(key: string) {
+          gets.push(key);
+          const bytes = t.storage.objects.get(key);
+          return bytes
+            ? { body: new Blob([bytes as BlobPart]).stream(), size: bytes.byteLength }
+            : null;
+        },
+      },
+    };
+    // Smaller than the file: the download works only if the bytes never go through an RPC.
+    t.backend.rpcLimitBytes = 256 * 1024;
+    for (const url of urls) {
+      const dl = await raw(url);
+      expect(dl.status).toBe(200);
+      expect(dl.headers.get("cache-control")).toBe("private, no-store");
+      expect(new Uint8Array(await dl.arrayBuffer())).toEqual(big);
+    }
+    expect(gets).toHaveLength(2);
+  });
+
   it("follow invoice permissions, also through the generic files API", async () => {
     const { t, raw, upload, signInAs } = await setup();
     const added = (

@@ -132,7 +132,7 @@ import {
   settingsOf,
   totalsFor,
 } from "./public-shared";
-import { readDocumentAttachment } from "./document-attachments";
+import { locateDocumentAttachment, readDocumentAttachment } from "./document-attachments";
 import {
   CURRENCY_UNSUPPORTED,
   currencyUnsupportedMessage,
@@ -501,6 +501,21 @@ export const invoiceAttachment = defineOp({
     const inv = findInvoiceByToken(ctx, token);
     if (!inv) throw new OpError(404, "Invoice not found");
     return readDocumentAttachment(ctx, "invoice", inv.sourceId, fileSourceId);
+  },
+});
+
+/**
+ * Where that attachment is stored (no bytes), for the route to stream it from R2 in the Worker: a
+ * file of up to 10 MB is never read into the Durable Object. Same checks as `invoiceAttachment`.
+ */
+export const invoiceAttachmentLocate = defineOp({
+  access: "public",
+  input: AttachmentTokenInput,
+  run: (ctx, { token, fileSourceId }) => {
+    publicRateLimit(ctx, "attachment", 60);
+    const inv = findInvoiceByToken(ctx, token);
+    if (!inv) throw new OpError(404, "Invoice not found");
+    return locateDocumentAttachment(ctx, "invoice", inv.sourceId, fileSourceId);
   },
 });
 
@@ -1307,6 +1322,18 @@ export const estimateAttachment = defineOp({
     const est = findEstimateByToken(ctx, token);
     if (!est) throw new OpError(404, "Estimate not found");
     return readDocumentAttachment(ctx, "estimate", est.sourceId, fileSourceId);
+  },
+});
+
+/** Where that attachment is stored, for the route to stream it from R2. Same checks as `estimateAttachment`. */
+export const estimateAttachmentLocate = defineOp({
+  access: "public",
+  input: AttachmentTokenInput,
+  run: (ctx, { token, fileSourceId }) => {
+    publicRateLimit(ctx, "attachment", 60);
+    const est = findEstimateByToken(ctx, token);
+    if (!est) throw new OpError(404, "Estimate not found");
+    return locateDocumentAttachment(ctx, "estimate", est.sourceId, fileSourceId);
   },
 });
 
