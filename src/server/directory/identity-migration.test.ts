@@ -356,6 +356,21 @@ describe("copying sign-in data to the directory", { timeout: 30_000 }, () => {
     expect((await later.request("GET", "/api/resources/clients")).status).toBe(401);
   });
 
+  it("doesn't bring back a session from before the copy once it was ended", async () => {
+    const before = await previousVersionInstall();
+    const { app } = upgrade(before.database);
+    await app.services.identity.registration();
+    app.setCookie(before.employeeCookie);
+    expect((await app.request("GET", "/api/resources/clients")).status).toBe(200);
+    // Signing out ends the session in the directory; the old table still has its row.
+    expect((await app.request("POST", "/api/auth/logout", {}, { Origin: ORIGIN })).status).toBe(
+      200,
+    );
+    app.setCookie(before.employeeCookie);
+    expect((await app.request("GET", "/api/resources/clients")).status).toBe(401);
+    app.close();
+  });
+
   it("leaves the old tables as they were, so rolling back signs the same people in", async () => {
     const before = await previousVersionInstall();
     const { app } = upgrade(before.database);

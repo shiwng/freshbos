@@ -207,17 +207,35 @@ function legacyUserRows(sqlite: SqliteDatabase, userId: string): IdentityRows {
   };
 }
 
-/** A session or token made by the previous version after the copy, from the old tables. */
+/** A row's `created_at` in milliseconds: Better Auth stores numbers, our own tables ISO text. */
+function createdAtMs(row: Record<string, unknown>): number {
+  const value = row.created_at;
+  if (typeof value === "number") return value;
+  if (typeof value === "string") return /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+  return Number.NaN;
+}
+
+/**
+ * A session or token made by the previous version after the copy, from the old tables. One made
+ * before the copy was copied then: if the directory no longer knows it, it was ended since (sign-out,
+ * password reset, revoked), and the old row must not bring it back.
+ */
 function lateCredentialRows(
   sqlite: SqliteDatabase,
   unknown: NonNullable<AuthenticateResult["unknown"]>,
+  copiedAt: string,
 ): { rows: IdentityRows; userId: string } | null {
+  const copied = Date.parse(copiedAt);
+  const madeAfterCopy = (row: Record<string, unknown>) => {
+    const at = createdAtMs(row);
+    return Number.isFinite(at) && Number.isFinite(copied) && at >= copied;
+  };
   if (unknown.kind === "session") {
     if (!tableExists(sqlite, "auth_session")) return null;
     const session = sqlite
       .prepare("SELECT * FROM auth_session WHERE token = ?")
       .get(unknown.token) as Record<string, unknown> | undefined;
-    if (!session) return null;
+    if (!session || !madeAfterCopy(session)) return null;
     const userId = String(session.user_id);
     return { rows: { ...legacyUserRows(sqlite, userId), auth_session: [session] }, userId };
   }
@@ -225,7 +243,7 @@ function lateCredentialRows(
   const token = sqlite
     .prepare("SELECT * FROM auth_api_tokens WHERE token_hash = ?")
     .get(sha256Hex(unknown.token)) as Record<string, unknown> | undefined;
-  if (!token) return null;
+  if (!token || !madeAfterCopy(token)) return null;
   const userId = String(token.user_source_id);
   return { rows: { ...legacyUserRows(sqlite, userId), auth_api_tokens: [token] }, userId };
 }
@@ -337,7 +355,7 @@ export function createIdentity(deps: Deps) {
       const first = await dir.authenticate(reg.businessId, meta);
       if (!first.unknown) return first;
       if (Date.now() - Date.parse(reg.identityImportedAt) > LATE_CREDENTIAL_WINDOW_MS) return first;
-      const late = lateCredentialRows(deps.sqlite, first.unknown);
+      const late = lateCredentialRows(deps.sqlite, first.unknown, reg.identityImportedAt);
       if (!late) return first;
       const status = getTeamMemberByUserId(deps.db, late.userId)?.status;
       if (!status || INACTIVE_STATUSES.has(status)) return first;
