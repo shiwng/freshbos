@@ -1028,6 +1028,15 @@ describe("agreement QA fixes (R5)", () => {
     expect(signed.n).toBe(1);
   });
 
+  it("refuses a drawn signature far bigger than the pad makes, without decoding it", async () => {
+    // Inked, so only its size refuses it: decoding 2000×2000 pixels takes tens of megabytes.
+    const huge = await pngDataUrl(2000, 2000, (x, y) => x > 40 && x < 1800 && Math.abs(y - x) < 3);
+    expect(await drawnSignatureHasInk(huge)).toBe(false);
+    const wide = await pngDataUrl(4000, 160, (x, y) => x > 40 && x < 400 && Math.abs(y - 80) < 3);
+    expect(await drawnSignatureHasInk(wide)).toBe(false);
+    expect(await drawnSignatureHasInk(PNG)).toBe(true);
+  });
+
   it("refuses a blank or tiny drawn signature", async () => {
     expect(await drawnSignatureHasInk(PNG)).toBe(true);
     expect(await drawnSignatureHasInk(BLANK_PNG)).toBe(false);

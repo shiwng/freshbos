@@ -1486,6 +1486,21 @@ export function markViewed(deps: AgreementDeps, token: string, req: RequestInfo)
 
 /** Fewest dark pixels, and the smallest width or height of the inked area, of a drawn signature. */
 const MIN_INK_PIXELS = 40;
+/**
+ * Largest drawn signature accepted: the signature pad (src/client/components/signature-pad.tsx)
+ * always sends 600×160, and these leave room for that to grow.
+ */
+const MAX_SIGNATURE_WIDTH = 1200;
+const MAX_SIGNATURE_HEIGHT = 400;
+
+/** Width and height from a PNG's IHDR, which must be its first chunk; null when it isn't a PNG. */
+function pngHeaderSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || SIG.some((v, i) => bytes[i] !== v)) return null;
+  if (String.fromCharCode(bytes[12], bytes[13], bytes[14], bytes[15]) !== "IHDR") return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return { width: view.getUint32(16), height: view.getUint32(20) };
+}
 const MIN_INK_EXTENT = 20;
 
 /**
@@ -1496,6 +1511,10 @@ const MIN_INK_EXTENT = 20;
 export async function drawnSignatureHasInk(image: string | undefined | null): Promise<boolean> {
   const bytes = signatureImageBytes(image);
   if (!bytes) return false;
+  // Read from the header, before anything is inflated: a few kilobytes of PNG can claim millions of
+  // pixels, and decoding one holds tens of megabytes.
+  const size = pngHeaderSize(bytes);
+  if (!size || size.width > MAX_SIGNATURE_WIDTH || size.height > MAX_SIGNATURE_HEIGHT) return false;
   const decoded = await decodePngRgb(bytes).catch(() => null);
   if (!decoded) return false;
   const { width, height, rgb } = decoded;
